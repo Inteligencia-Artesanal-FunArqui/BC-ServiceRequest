@@ -1,0 +1,30 @@
+namespace OsitoPolar.ServiceRequests.Service.Interfaces.REST.Resources;
+
+public record ServiceRequestResource(
+    int Id,
+    string OrderNumber,
+    string Title,
+    string Description,
+    string IssueDetails,
+    int ClientId,
+    int CompanyId,
+    int EquipmentId,
+    DateTimeOffset RequestTime,
+    string Status, 
+    string Priority,
+    string Urgency,
+    bool IsEmergency,
+    string ServiceType, 
+    //UserResource? ReportedByUser,
+    //EquipmentResource Equipment,
+    //TechnicianResource? AssignedTechnician,
+    DateTimeOffset? ScheduledDate,
+    string TimeSlot,
+    string ServiceAddress,
+    DateTimeOffset? DesiredCompletionDate,
+    DateTimeOffset? ActualCompletionDate,
+    //string ResolutionDetails,
+    //string TechnicianNotes,
+    //decimal? Cost,
+    int? CustomerFeedbackRating
+);
