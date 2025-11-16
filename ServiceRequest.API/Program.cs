@@ -53,19 +53,34 @@ builder.Services.AddScoped<OsitoPolar.ServiceRequests.Service.Shared.Domain.Repo
 builder.Services.AddScoped<IServiceRequestCommandService, ServiceRequestCommandService>();
 builder.Services.AddScoped<IServiceRequestQueryService, ServiceRequestQueryService>();
 
-// IMPORTANT: Facades for communication with other microservices
-// These facades will make HTTP calls to other services
-// For now they are commented out - implement them when needed
+// ✅ PHASE 2: HTTP Facades for Microservices Communication
+builder.Services.AddHttpClient<OsitoPolar.ServiceRequests.Service.Shared.Interfaces.ACL.IProfilesContextFacade,
+    OsitoPolar.ServiceRequests.Service.ServiceRequests.Application.ACL.Services.ProfilesHttpFacade>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["ServiceUrls:ProfilesService"]!);
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
 
-// builder.Services.AddHttpClient<IEquipmentContextFacade, EquipmentHttpFacade>(client =>
-// {
-//     client.BaseAddress = new Uri(builder.Configuration["ServiceUrls:EquipmentService"]!);
-// });
+builder.Services.AddHttpClient<OsitoPolar.ServiceRequests.Service.Shared.Interfaces.ACL.IEquipmentContextFacade,
+    OsitoPolar.ServiceRequests.Service.ServiceRequests.Application.ACL.Services.EquipmentHttpFacade>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["ServiceUrls:EquipmentService"]!);
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
 
-// builder.Services.AddHttpClient<IWorkOrdersContextFacade, WorkOrdersHttpFacade>(client =>
-// {
-//     client.BaseAddress = new Uri(builder.Configuration["ServiceUrls:WorkOrdersService"]!);
-// });
+builder.Services.AddHttpClient<OsitoPolar.ServiceRequests.Service.Shared.Interfaces.ACL.IWorkOrdersContextFacade,
+    OsitoPolar.ServiceRequests.Service.ServiceRequests.Application.ACL.Services.WorkOrdersHttpFacade>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["ServiceUrls:WorkOrdersService"]!);
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
+
+builder.Services.AddHttpClient<OsitoPolar.ServiceRequests.Service.Shared.Interfaces.ACL.INotificationsContextFacade,
+    OsitoPolar.ServiceRequests.Service.ServiceRequests.Application.ACL.Services.NotificationsHttpFacade>(client =>
+{
+    client.BaseAddress = new Uri(builder.Configuration["ServiceUrls:NotificationsService"]!);
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
 
 // Controllers
 builder.Services.AddControllers(options =>
