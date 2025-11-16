@@ -5,8 +5,9 @@ using OsitoPolar.ServiceRequests.Service.Shared.Domain.Repositories;
 using OsitoPolar.ServiceRequests.Service.Domain.Model.Commands;
 using OsitoPolar.ServiceRequests.Service.Domain.Model.Events;
 using OsitoPolar.ServiceRequests.Service.Shared.Domain.Services;
-// TODO: Implement HTTP facades for cross-service communication
-// using OsitoPolar.ServiceRequests.Service.Interfaces.ACL;
+using OsitoPolar.ServiceRequests.Service.Infrastructure.External.Http;
+using MassTransit;
+using OsitoPolar.Shared.Events.Events;
 
 namespace OsitoPolar.ServiceRequests.Service.Application.Internal.CommandServices;
 
@@ -14,29 +15,25 @@ public class ServiceRequestCommandService : IServiceRequestCommandService
 {
     private readonly IServiceRequestRepository serviceRequestRepository;
     private readonly IUnitOfWork unitOfWork;
-    // TODO: Re-enable when event bus is needed
-    // private readonly IEventBus eventBus;
-    // TODO: Add facades when implementing HTTP communication
-    // private readonly INotificationContextFacade notificationFacade;
-    // private readonly IProfilesContextFacade profilesFacade;
-    // private readonly IEquipmentContextFacade equipmentFacade;
+    private readonly INotificationsHttpFacade notificationsFacade;
+    private readonly IProfilesHttpFacade profilesFacade;
+    private readonly IEquipmentHttpFacade equipmentFacade;
+    private readonly IPublishEndpoint publishEndpoint;
 
     public ServiceRequestCommandService(
         IServiceRequestRepository serviceRequestRepository,
-        IUnitOfWork unitOfWork)
-        // TODO: Re-enable when event bus is needed
-        // IEventBus eventBus)
-        // TODO: Add facades when implementing HTTP communication
-        // INotificationContextFacade notificationFacade,
-        // IProfilesContextFacade profilesFacade,
-        // IEquipmentContextFacade equipmentFacade)
+        IUnitOfWork unitOfWork,
+        INotificationsHttpFacade notificationsFacade,
+        IProfilesHttpFacade profilesFacade,
+        IEquipmentHttpFacade equipmentFacade,
+        IPublishEndpoint publishEndpoint)
     {
         this.serviceRequestRepository = serviceRequestRepository;
         this.unitOfWork = unitOfWork;
-        // this.eventBus = eventBus;
-        // this.notificationFacade = notificationFacade;
-        // this.profilesFacade = profilesFacade;
-        // this.equipmentFacade = equipmentFacade;
+        this.notificationsFacade = notificationsFacade;
+        this.profilesFacade = profilesFacade;
+        this.equipmentFacade = equipmentFacade;
+        this.publishEndpoint = publishEndpoint;
     }
     public async Task<ServiceRequest?> Handle(CreateServiceRequestCommand command)
     {
@@ -101,26 +98,32 @@ public class ServiceRequestCommandService : IServiceRequestCommandService
         serviceRequestRepository.Update(serviceRequest);
         await unitOfWork.CompleteAsync();
 
-        // TODO: Re-enable when event bus is implemented
-        // Publish domain event instead of creating WorkOrder directly
-        // This maintains separation between ServiceRequests and WorkOrders bounded contexts
-        // var technicianAssignedEvent = new TechnicianAssignedToServiceRequestEvent(
-        //     serviceRequest.Id,
-        //     command.TechnicianId,
-        //     serviceRequest.EquipmentId,
-        //     serviceRequest.Title,
-        //     serviceRequest.Description,
-        //     serviceRequest.IssueDetails,
-        //     serviceRequest.ServiceType,
-        //     serviceRequest.Priority,
-        //     serviceRequest.ScheduledDate,
-        //     serviceRequest.TimeSlot,
-        //     serviceRequest.ServiceAddress
-        // );
-        //
-        // await eventBus.PublishAsync(technicianAssignedEvent);
-        //
-        // Console.WriteLine($"[ServiceRequests BC] Published TechnicianAssignedToServiceRequestEvent for SR {serviceRequest.Id}");
+        // Publish TechnicianAssignedToServiceRequestEvent
+        try
+        {
+            var technicianAssignedEvent = new OsitoPolar.Shared.Events.Events.TechnicianAssignedToServiceRequestEvent
+            {
+                ServiceRequestId = serviceRequest.Id,
+                TechnicianId = command.TechnicianId,
+                EquipmentId = serviceRequest.EquipmentId,
+                Title = serviceRequest.Title,
+                Description = serviceRequest.Description,
+                IssueDetails = serviceRequest.IssueDetails,
+                ServiceType = serviceRequest.ServiceType.ToString(),
+                Priority = serviceRequest.Priority.ToString(),
+                ScheduledDate = serviceRequest.ScheduledDate?.DateTime,
+                TimeSlot = serviceRequest.TimeSlot,
+                ServiceAddress = serviceRequest.ServiceAddress,
+                AssignedAt = DateTime.UtcNow
+            };
+
+            await publishEndpoint.Publish(technicianAssignedEvent);
+            Console.WriteLine($"[ServiceRequest] Published TechnicianAssignedEvent for SR {serviceRequest.Id}");
+        }
+        catch (Exception ex)
+        {
+            Console.WriteLine($"[ServiceRequest] WARNING: Failed to publish TechnicianAssignedEvent: {ex.Message}");
+        }
 
         return serviceRequest;
     }
@@ -179,29 +182,58 @@ public class ServiceRequestCommandService : IServiceRequestCommandService
             serviceRequestRepository.Update(serviceRequest);
             await unitOfWork.CompleteAsync();
 
-            // TODO: Re-enable notification when facades are implemented via HTTP
+            // Publish ServiceRequestAcceptedEvent
+            try
+            {
+                var serviceRequestAcceptedEvent = new ServiceRequestAcceptedEvent
+                {
+                    ServiceRequestId = serviceRequest.Id,
+                    ProviderId = command.ProviderId,
+                    ClientId = serviceRequest.ClientId,
+                    EquipmentId = serviceRequest.EquipmentId,
+                    Title = serviceRequest.Title,
+                    Description = serviceRequest.Description,
+                    IssueDetails = serviceRequest.IssueDetails,
+                    ServiceType = serviceRequest.ServiceType.ToString(),
+                    Priority = serviceRequest.Priority.ToString(),
+                    ScheduledDate = serviceRequest.ScheduledDate?.DateTime,
+                    TimeSlot = serviceRequest.TimeSlot,
+                    ServiceAddress = serviceRequest.ServiceAddress,
+                    AcceptedAt = DateTime.UtcNow
+                };
+
+                await publishEndpoint.Publish(serviceRequestAcceptedEvent);
+                Console.WriteLine($"[ServiceRequest] Published ServiceRequestAcceptedEvent for SR {serviceRequest.Id}");
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[ServiceRequest] WARNING: Failed to publish ServiceRequestAcceptedEvent: {ex.Message}");
+            }
+
             // Generate notification for owner
-            // try
-            // {
-            //     var providerCompanyName = await profilesFacade.FetchProviderCompanyName(command.ProviderId);
-            //     var equipmentExists = await equipmentFacade.EquipmentExists(serviceRequest.EquipmentId);
-            //
-            //     if (!string.IsNullOrEmpty(providerCompanyName) && equipmentExists)
-            //     {
-            //         // Create in-app notification
-            //         var message = $"{providerCompanyName} has accepted your service request: {serviceRequest.Title}";
-            //         await notificationFacade.CreateInAppNotification(
-            //             serviceRequest.ClientId,
-            //             "✅ Service Request Accepted",
-            //             message
-            //         );
-            //     }
-            // }
-            // catch (Exception ex)
-            // {
-            //     Console.WriteLine($"[ServiceRequest] Error generating notification: {ex.Message}");
-            //     // Don't fail the request if notification fails
-            // }
+            try
+            {
+                var providerCompanyName = await profilesFacade.FetchProviderCompanyNameAsync(command.ProviderId);
+                var equipmentExists = await equipmentFacade.EquipmentExistsAsync(serviceRequest.EquipmentId);
+
+                if (!string.IsNullOrEmpty(providerCompanyName) && equipmentExists)
+                {
+                    // Create in-app notification
+                    var message = $"{providerCompanyName} has accepted your service request: {serviceRequest.Title}";
+                    await notificationsFacade.CreateInAppNotificationAsync(
+                        serviceRequest.ClientId,
+                        "✅ Service Request Accepted",
+                        message,
+                        type: "service_update",
+                        severity: "success"
+                    );
+                }
+            }
+            catch (Exception ex)
+            {
+                Console.WriteLine($"[ServiceRequest] Error generating notification: {ex.Message}");
+                // Don't fail the request if notification fails
+            }
 
             return serviceRequest;
         }

@@ -7,8 +7,10 @@ using OsitoPolar.ServiceRequests.Service.Application.Internal.CommandServices;
 using OsitoPolar.ServiceRequests.Service.Application.Internal.QueryServices;
 using OsitoPolar.ServiceRequests.Service.Infrastructure.Persistence.EFC.Configuration;
 using OsitoPolar.ServiceRequests.Service.Infrastructure.Persistence.EFC.Repositories;
+using OsitoPolar.ServiceRequests.Service.Infrastructure.External.Http;
 using OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Persistence.EFC.Configuration.Extensions;
 using OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Interfaces.ASP.Configuration;
+using MassTransit;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -53,18 +55,25 @@ builder.Services.AddScoped<OsitoPolar.ServiceRequests.Service.Shared.Domain.Repo
 builder.Services.AddScoped<IServiceRequestCommandService, ServiceRequestCommandService>();
 builder.Services.AddScoped<IServiceRequestQueryService, ServiceRequestQueryService>();
 
-// ✅ PHASE 2: HTTP Facades for Microservices Communication
-builder.Services.AddHttpClient<OsitoPolar.ServiceRequests.Service.Shared.Interfaces.ACL.IProfilesContextFacade,
-    OsitoPolar.ServiceRequests.Service.ServiceRequests.Application.ACL.Services.ProfilesHttpFacade>(client =>
+// ✅ HTTP Facades for Microservices Communication
+var profilesServiceUrl = builder.Configuration["ServiceUrls:Profiles"] ?? "http://profiles-service:8080";
+builder.Services.AddHttpClient<IProfilesHttpFacade, ProfilesHttpFacade>(client =>
 {
-    client.BaseAddress = new Uri(builder.Configuration["ServiceUrls:ProfilesService"]!);
+    client.BaseAddress = new Uri(profilesServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
 });
 
-builder.Services.AddHttpClient<OsitoPolar.ServiceRequests.Service.Shared.Interfaces.ACL.IEquipmentContextFacade,
-    OsitoPolar.ServiceRequests.Service.ServiceRequests.Application.ACL.Services.EquipmentHttpFacade>(client =>
+var equipmentServiceUrl = builder.Configuration["ServiceUrls:Equipment"] ?? "http://equipment-service:8080";
+builder.Services.AddHttpClient<IEquipmentHttpFacade, EquipmentHttpFacade>(client =>
 {
-    client.BaseAddress = new Uri(builder.Configuration["ServiceUrls:EquipmentService"]!);
+    client.BaseAddress = new Uri(equipmentServiceUrl);
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
+
+var notificationsServiceUrl = builder.Configuration["ServiceUrls:Notifications"] ?? "http://notifications-service:8080";
+builder.Services.AddHttpClient<INotificationsHttpFacade, NotificationsHttpFacade>(client =>
+{
+    client.BaseAddress = new Uri(notificationsServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
 });
 
@@ -81,6 +90,35 @@ builder.Services.AddHttpClient<OsitoPolar.ServiceRequests.Service.Shared.Interfa
     client.BaseAddress = new Uri(builder.Configuration["ServiceUrls:NotificationsService"]!);
     client.Timeout = TimeSpan.FromSeconds(30);
 });
+
+// ===========================
+// MassTransit + RabbitMQ Configuration
+// ===========================
+builder.Services.AddMassTransit(x =>
+{
+    // Configure RabbitMQ
+    x.UsingRabbitMq((context, cfg) =>
+    {
+        var rabbitMqHost = builder.Configuration["RabbitMQ:Host"] ?? "localhost";
+        var rabbitMqPort = builder.Configuration["RabbitMQ:Port"] ?? "5672";
+        var rabbitMqUser = builder.Configuration["RabbitMQ:Username"] ?? "guest";
+        var rabbitMqPass = builder.Configuration["RabbitMQ:Password"] ?? "guest";
+
+        cfg.Host($"rabbitmq://{rabbitMqHost}:{rabbitMqPort}", h =>
+        {
+            h.Username(rabbitMqUser);
+            h.Password(rabbitMqPass);
+        });
+
+        // Configure message retry policy
+        cfg.UseMessageRetry(r => r.Incremental(3, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(2)));
+
+        // Auto-configure all consumers
+        cfg.ConfigureEndpoints(context);
+    });
+});
+
+Console.WriteLine("✅ MassTransit + RabbitMQ configured for ServiceRequests Service");
 
 // Controllers
 builder.Services.AddControllers(options =>
