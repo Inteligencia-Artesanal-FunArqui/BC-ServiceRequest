@@ -10,6 +10,9 @@ using OsitoPolar.ServiceRequests.Service.Infrastructure.Persistence.EFC.Reposito
 using OsitoPolar.ServiceRequests.Service.Infrastructure.External.Http;
 using OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Persistence.EFC.Configuration.Extensions;
 using OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Interfaces.ASP.Configuration;
+using OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Tokens.JWT.Configuration;
+using OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Tokens.JWT.Services;
+using OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Pipeline.Middleware.Extensions;
 using MassTransit;
 
 var builder = WebApplication.CreateBuilder(args);
@@ -42,14 +45,18 @@ builder.Services.AddDbContext<ServiceRequestsDbContext>(options =>
 // Without this, you'll get error: "Unable to resolve service for type 'Microsoft.EntityFrameworkCore.DbContext'"
 builder.Services.AddScoped<DbContext>(provider => provider.GetRequiredService<ServiceRequestsDbContext>());
 
+// JWT Token Configuration - Must use same secret as IAM Service
+builder.Services.Configure<TokenSettings>(builder.Configuration.GetSection("TokenSettings"));
+builder.Services.AddScoped<ITokenService, TokenService>();
+
 // Dependency Injection - Repositories
 builder.Services.AddScoped<IServiceRequestRepository, ServiceRequestRepository>();
 
 // Dependency Injection - Shared Services
 builder.Services.AddScoped<OsitoPolar.ServiceRequests.Service.Shared.Domain.Repositories.IUnitOfWork, OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Persistence.EFC.Repositories.UnitOfWork>();
 
-// TODO: Re-enable EventBus when event handlers are implemented
-// builder.Services.AddScoped<OsitoPolar.ServiceRequests.Service.Shared.Domain.Services.IEventBus, OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.EventBus.CortexEventBus>();
+// NOTE: Using MassTransit for event-driven communication instead of local EventBus
+// Local IEventBus is no longer needed - consumers registered in MassTransit configuration below
 
 // Dependency Injection - Services
 builder.Services.AddScoped<IServiceRequestCommandService, ServiceRequestCommandService>();
@@ -57,14 +64,30 @@ builder.Services.AddScoped<IServiceRequestQueryService, ServiceRequestQueryServi
 
 // ✅ HTTP Facades for Microservices Communication
 var profilesServiceUrl = builder.Configuration["ServiceUrls:Profiles"] ?? "http://profiles-service:8080";
-builder.Services.AddHttpClient<IProfilesHttpFacade, ProfilesHttpFacade>(client =>
+builder.Services.AddHttpClient<IProfilesHttpFacade, OsitoPolar.ServiceRequests.Service.Infrastructure.External.Http.ProfilesHttpFacade>(client =>
+{
+    client.BaseAddress = new Uri(profilesServiceUrl);
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
+
+// Register IProfilesContextFacade for controllers
+builder.Services.AddHttpClient<OsitoPolar.ServiceRequests.Service.Shared.Interfaces.ACL.IProfilesContextFacade,
+    OsitoPolar.ServiceRequests.Service.ServiceRequests.Application.ACL.Services.ProfilesHttpFacade>(client =>
 {
     client.BaseAddress = new Uri(profilesServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
 });
 
 var equipmentServiceUrl = builder.Configuration["ServiceUrls:Equipment"] ?? "http://equipment-service:8080";
-builder.Services.AddHttpClient<IEquipmentHttpFacade, EquipmentHttpFacade>(client =>
+builder.Services.AddHttpClient<IEquipmentHttpFacade, OsitoPolar.ServiceRequests.Service.Infrastructure.External.Http.EquipmentHttpFacade>(client =>
+{
+    client.BaseAddress = new Uri(equipmentServiceUrl);
+    client.Timeout = TimeSpan.FromSeconds(30);
+});
+
+// Register IEquipmentContextFacade for controllers
+builder.Services.AddHttpClient<OsitoPolar.ServiceRequests.Service.Shared.Interfaces.ACL.IEquipmentContextFacade,
+    OsitoPolar.ServiceRequests.Service.ServiceRequests.Application.ACL.Services.EquipmentHttpFacade>(client =>
 {
     client.BaseAddress = new Uri(equipmentServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
@@ -96,6 +119,9 @@ builder.Services.AddHttpClient<OsitoPolar.ServiceRequests.Service.Shared.Interfa
 // ===========================
 builder.Services.AddMassTransit(x =>
 {
+    // Register Event Consumers
+    x.AddConsumer<OsitoPolar.ServiceRequests.Service.Application.EventHandlers.WorkOrderCompletedEventConsumer>();
+
     // Configure RabbitMQ
     x.UsingRabbitMq((context, cfg) =>
     {
@@ -148,8 +174,8 @@ using (var scope = app.Services.CreateScope())
     var context = services.GetRequiredService<ServiceRequestsDbContext>();
     try
     {
-        context.Database.CanConnect();
-        Console.WriteLine("✅ Database connection successful");
+        context.Database.EnsureCreated();
+        Console.WriteLine("✅ Database connection successful and schema ensured");
     }
     catch (Exception ex)
     {
@@ -165,6 +191,9 @@ if (app.Environment.IsDevelopment())
 }
 
 app.UseCors("AllowAllPolicy");
+
+// JWT Authorization Middleware - validates tokens and sets HttpContext.Items["User"]
+app.UseRequestAuthorization();
 
 app.UseAuthorization();
 

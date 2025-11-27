@@ -1,6 +1,8 @@
 using System.Net.Mime;
 using Microsoft.AspNetCore.Mvc;
 using OsitoPolar.ServiceRequests.Service.Domain.Model.Queries;
+using OsitoPolar.ServiceRequests.Service.Domain.Model.ValueObjects;
+using OsitoPolar.ServiceRequests.Service.Domain.Repositories;
 using OsitoPolar.ServiceRequests.Service.Domain.Services;
 using OsitoPolar.ServiceRequests.Service.Interfaces.REST.Resources;
 using OsitoPolar.ServiceRequests.Service.Interfaces.REST.Transform;
@@ -22,6 +24,7 @@ public class ServiceRequestsController : ControllerBase
 {
     private readonly IServiceRequestCommandService _serviceRequestCommandService;
     private readonly IServiceRequestQueryService _serviceRequestQueryService;
+    private readonly IServiceRequestRepository _serviceRequestRepository;
     private readonly IProfilesContextFacade _profilesFacade;
     private readonly IEquipmentContextFacade _equipmentFacade;
     private readonly ILogger<ServiceRequestsController> _logger;
@@ -29,12 +32,14 @@ public class ServiceRequestsController : ControllerBase
     public ServiceRequestsController(
         IServiceRequestCommandService serviceRequestCommandService,
         IServiceRequestQueryService serviceRequestQueryService,
+        IServiceRequestRepository serviceRequestRepository,
         IProfilesContextFacade profilesFacade,
         IEquipmentContextFacade equipmentFacade,
         ILogger<ServiceRequestsController> logger)
     {
         _serviceRequestCommandService = serviceRequestCommandService;
         _serviceRequestQueryService = serviceRequestQueryService;
+        _serviceRequestRepository = serviceRequestRepository;
         _profilesFacade = profilesFacade;
         _equipmentFacade = equipmentFacade;
         _logger = logger;
@@ -354,4 +359,142 @@ public class ServiceRequestsController : ControllerBase
             return StatusCode(500, new { message = "Internal server error", error = ex.Message });
         }
     }
+
+    // ==========================================
+    // MARKETPLACE ENDPOINTS (Uber-style system)
+    // ==========================================
+
+    /// <summary>
+    /// Get all available service requests in the marketplace (Providers only)
+    /// Shows all pending requests that Providers can accept
+    /// </summary>
+    [HttpGet("marketplace")]
+    [SwaggerOperation(
+        Summary = "Get Available Service Requests (Marketplace)",
+        Description = "Returns all pending service requests that Providers can accept. Similar to Uber - shows all available requests waiting for a provider.",
+        OperationId = "GetMarketplaceServiceRequests")]
+    [SwaggerResponse(StatusCodes.Status200OK, "List of available service requests")]
+    [SwaggerResponse(StatusCodes.Status403Forbidden, "Only Providers can access the marketplace")]
+    public async Task<IActionResult> GetMarketplaceServiceRequests([FromQuery] int userId)
+    {
+        try
+        {
+            // Verify user is a Provider
+            var providerId = await _profilesFacade.FetchRenterProviderIdByUserId(userId);
+            if (providerId == 0)
+                return StatusCode(StatusCodes.Status403Forbidden,
+                    new { message = "Only Providers can access the marketplace" });
+
+            _logger.LogInformation("[Marketplace] Provider {ProviderId} requesting marketplace", providerId);
+
+            // Get all pending service requests
+            var pendingRequests = await _serviceRequestRepository.FindByStatusAsync(EServiceRequestStatus.Pending);
+
+            // Enrich with equipment details
+            var enrichedRequests = new List<object>();
+            foreach (var request in pendingRequests)
+            {
+                var equipmentExists = await _equipmentFacade.EquipmentExists(request.EquipmentId);
+                object? equipment = equipmentExists ? new { id = request.EquipmentId } : null;
+
+                enrichedRequests.Add(new
+                {
+                    id = request.Id,
+                    orderNumber = request.OrderNumber,
+                    title = request.Title,
+                    description = request.Description,
+                    issueDetails = request.IssueDetails,
+                    requestTime = request.RequestTime,
+                    status = request.Status.ToString(),
+                    priority = request.Priority.ToString(),
+                    urgency = request.Urgency.ToString(),
+                    isEmergency = request.IsEmergency,
+                    serviceType = request.ServiceType.ToString(),
+                    scheduledDate = request.ScheduledDate,
+                    timeSlot = request.TimeSlot,
+                    serviceAddress = request.ServiceAddress,
+                    equipmentId = request.EquipmentId,
+                    equipment = equipment
+                });
+            }
+
+            _logger.LogInformation("[Marketplace] Returning {Count} pending service requests", enrichedRequests.Count);
+            return Ok(enrichedRequests);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[Marketplace] Error getting marketplace requests");
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    /// <summary>
+    /// Provider accepts a service request from the marketplace
+    /// First provider to accept gets assigned (atomic operation)
+    /// </summary>
+    [HttpPost("{serviceRequestId:int}/accept")]
+    [SwaggerOperation(
+        Summary = "Accept Service Request (Provider)",
+        Description = "Provider accepts a pending service request. First provider to accept gets assigned. Similar to Uber driver accepting a ride.",
+        OperationId = "AcceptServiceRequest")]
+    [SwaggerResponse(StatusCodes.Status200OK, "Service request accepted successfully")]
+    [SwaggerResponse(StatusCodes.Status400BadRequest, "Service request already assigned or invalid")]
+    [SwaggerResponse(StatusCodes.Status403Forbidden, "Only Providers can accept service requests")]
+    [SwaggerResponse(StatusCodes.Status404NotFound, "Service request not found")]
+    public async Task<IActionResult> AcceptServiceRequest(int serviceRequestId, [FromBody] AcceptServiceRequestResource resource)
+    {
+        try
+        {
+            // Verify user is a Provider
+            var providerId = await _profilesFacade.FetchRenterProviderIdByUserId(resource.UserId);
+            if (providerId == 0)
+                return StatusCode(StatusCodes.Status403Forbidden,
+                    new { message = "Only Providers can accept service requests" });
+
+            _logger.LogInformation("[Accept] Provider {ProviderId} attempting to accept service request {ServiceRequestId}",
+                providerId, serviceRequestId);
+
+            // Try to accept the service request (atomic operation)
+            var command = new AcceptServiceRequestCommand(serviceRequestId, providerId);
+            var serviceRequest = await _serviceRequestCommandService.Handle(command);
+
+            if (serviceRequest == null)
+            {
+                _logger.LogWarning("[Accept] Service request {ServiceRequestId} already accepted by another provider", serviceRequestId);
+                return BadRequest(new
+                {
+                    success = false,
+                    message = "Service request is no longer available (already accepted by another provider)"
+                });
+            }
+
+            _logger.LogInformation("[Accept] Service request {ServiceRequestId} successfully accepted by provider {ProviderId}",
+                serviceRequestId, providerId);
+
+            var responseResource = ServiceRequestResourceFromEntityAssembler.ToResourceFromEntity(serviceRequest);
+            return Ok(new
+            {
+                success = true,
+                message = "Service request accepted successfully! You can now start working on it.",
+                serviceRequest = responseResource
+            });
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "[Accept] Error accepting service request {ServiceRequestId}", serviceRequestId);
+            return BadRequest(new
+            {
+                success = false,
+                message = ex.Message
+            });
+        }
+    }
+}
+
+/// <summary>
+/// Resource for accepting a service request
+/// </summary>
+public record AcceptServiceRequestResource
+{
+    public int UserId { get; init; }
 }
