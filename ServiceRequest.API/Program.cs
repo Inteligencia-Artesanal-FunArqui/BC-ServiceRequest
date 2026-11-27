@@ -129,6 +129,9 @@ builder.Services.AddHttpClient<OsitoPolar.ServiceRequests.Service.Shared.Interfa
 // ===========================
 builder.Services.AddMassTransit(x =>
 {
+    // One queue per service+consumer ("servicerequests-<Message>"): the default name is the consumer class name, so two services with a same-named consumer would compete for one queue and split the messages.
+    x.SetEndpointNameFormatter(new DefaultEndpointNameFormatter("servicerequests-", includeNamespace: false));
+
     // Register Event Consumers
     x.AddConsumer<OsitoPolar.ServiceRequests.Service.Application.EventHandlers.WorkOrderCompletedEventConsumer>();
 
