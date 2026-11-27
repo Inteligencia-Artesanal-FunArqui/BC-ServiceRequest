@@ -216,7 +216,7 @@ public class StateMachineTests : IAsyncLifetime
         var c = new ServiceRequestsController(new ThrowingService(new InvalidStatusTransitionException("ServiceRequest", "Resolved", "Cancelled")),
             null!, null!, null!, null!, NullLogger<ServiceRequestsController>.Instance);
         var http = new DefaultHttpContext();
-        http.Items["User"] = new User(1, "", "") { Role = "owner" };
+        http.Items["User"] = new User(1, "", "") { Role = "admin" };
         c.ControllerContext = new ControllerContext { HttpContext = http };
         var r = await c.UpdateServiceRequestStatus(1, new UpdateServiceRequestStatusResource("cancelled"));
         Assert.Equal(409, (r as ObjectResult)?.StatusCode);

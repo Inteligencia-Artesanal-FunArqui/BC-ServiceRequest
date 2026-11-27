@@ -199,6 +199,10 @@ public class ServiceRequestsController : ControllerBase
                 return NotFound(new { message = "Service request not found" });
             }
 
+            // Participants only (requesting owner, assigned provider, privileged); providers may also see pending ones (marketplace).
+            var denied = await DenyUnlessParticipant(serviceRequest, pendingVisibleToProviders: true);
+            if (denied != null) return denied;
+
             var resource = ServiceRequestResourceFromEntityAssembler.ToResourceFromEntity(serviceRequest);
             return Ok(resource);
         }
@@ -225,7 +229,11 @@ public class ServiceRequestsController : ControllerBase
             var query = new GetServiceRequestsByEquipmentIdQuery(equipmentId);
             var serviceRequests = await _serviceRequestQueryService.Handle(query);
 
-            var resources = serviceRequests.Select(ServiceRequestResourceFromEntityAssembler.ToResourceFromEntity).ToList();
+            var visible = new List<ServiceRequest>();
+            foreach (var sr in serviceRequests)
+                if (await DenyUnlessParticipant(sr, pendingVisibleToProviders: true) == null) visible.Add(sr);
+
+            var resources = visible.Select(ServiceRequestResourceFromEntityAssembler.ToResourceFromEntity).ToList();
             return Ok(resources);
         }
         catch (Exception ex)
@@ -248,6 +256,8 @@ public class ServiceRequestsController : ControllerBase
     [SwaggerResponse(StatusCodes.Status400BadRequest, "Failed to update service request")]
     public async Task<IActionResult> UpdateServiceRequest([FromRoute] int serviceRequestId, [FromBody] UpdateServiceRequestResource resource)
     {
+        var accessError = await DenyUnlessWriter(serviceRequestId);
+        if (accessError != null) return accessError;
         try
         {
             var updateServiceRequestCommand = UpdateServiceRequestCommandFromResourceAssembler.ToCommandFromResource(serviceRequestId, resource);
@@ -332,6 +342,8 @@ public class ServiceRequestsController : ControllerBase
     [SwaggerResponse(StatusCodes.Status404NotFound, "Service Request not found")]
     public async Task<IActionResult> AddCustomerFeedback(int serviceRequestId, [FromBody] AddCustomerFeedbackToServiceRequestResource resource)
     {
+        var accessError = await DenyUnlessWriter(serviceRequestId);
+        if (accessError != null) return accessError;
         try
         {
             var command = AddCustomerFeedbackToServiceRequestCommandFromResourceAssembler.ToCommandFromResource(serviceRequestId, resource);
@@ -365,6 +377,8 @@ public class ServiceRequestsController : ControllerBase
     [SwaggerResponse(StatusCodes.Status404NotFound, "Service Request not found")]
     public async Task<IActionResult> UpdateServiceRequestStatus(int serviceRequestId, [FromBody] UpdateServiceRequestStatusResource resource)
     {
+        var accessError = await DenyUnlessWriter(serviceRequestId);
+        if (accessError != null) return accessError;
         try
         {
             var status = resource?.NewStatus;
@@ -464,6 +478,31 @@ public class ServiceRequestsController : ControllerBase
                 return (null, Problem(403, "Forbidden", "You cannot modify this service request."));
         }
         return (sr, null);
+    }
+
+    /// <summary>Privileged callers pass; everyone else must be the requesting owner or the assigned provider (404 if missing).</summary>
+    private async Task<IActionResult?> DenyUnlessWriter(int serviceRequestId)
+    {
+        var caller = HttpContext.GetCaller();
+        if (caller == null) return Problem(401, "Unauthorized", null);
+        if (caller.IsPrivileged()) return null;
+        return (await LoadForCancel(serviceRequestId)).Item2;
+    }
+
+    /// <summary>403 unless the caller is privileged, the requesting owner, the assigned provider, or (optionally) a provider looking at a pending request.</summary>
+    private async Task<IActionResult?> DenyUnlessParticipant(ServiceRequest sr, bool pendingVisibleToProviders = false)
+    {
+        var caller = HttpContext.GetCaller();
+        if (caller == null) return Problem(401, "Unauthorized", null);
+        if (caller.IsPrivileged()) return null;
+        if (caller.Role.Equals(Roles.Owner, StringComparison.OrdinalIgnoreCase)
+            && await _profilesFacade.FetchOwnerIdByUserId(caller.Id) is var ownerId && ownerId != 0 && ownerId == sr.ClientId)
+            return null;
+        if (caller.Role.Equals(Roles.Provider, StringComparison.OrdinalIgnoreCase)
+            && await _profilesFacade.FetchRenterProviderIdByUserId(caller.Id) is var providerId && providerId != 0
+            && (providerId == sr.CompanyId || (pendingVisibleToProviders && sr.Status == EServiceRequestStatus.Pending)))
+            return null;
+        return Problem(403, "Forbidden", "You cannot access this service request.");
     }
 
     private ObjectResult Problem(int status, string title, string? detail) =>
