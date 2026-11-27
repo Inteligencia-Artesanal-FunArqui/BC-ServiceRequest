@@ -26,5 +26,6 @@ public record ServiceRequestResource(
     //string ResolutionDetails,
     //string TechnicianNotes,
     //decimal? Cost,
-    int? CustomerFeedbackRating
+    int? CustomerFeedbackRating,
+    int? AssignedTechnicianId = null
 );
