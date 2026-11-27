@@ -9,6 +9,7 @@ using OsitoPolar.ServiceRequests.Service.Interfaces.REST.Transform;
 using Swashbuckle.AspNetCore.Annotations;
 using OsitoPolar.ServiceRequests.Service.Domain.Model.Commands;
 using OsitoPolar.ServiceRequests.Service.Shared.Interfaces.ACL;
+using OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Pipeline.Middleware;
 
 namespace OsitoPolar.ServiceRequests.Service.Interfaces.REST;
 
@@ -61,13 +62,16 @@ public class ServiceRequestsController : ControllerBase
     {
         try
         {
-            // For Phase 2: Get userId from ReportedByUserId (later this will come from JWT token)
-            if (!resource.ReportedByUserId.HasValue || resource.ReportedByUserId.Value <= 0)
-            {
-                return BadRequest(new { message = "ReportedByUserId is required" });
-            }
+            // Identity comes from the token; a body id is only honoured for admin/service callers
+            var denied = HttpContext.EnsureSelfOrPrivileged(resource.ReportedByUserId);
+            if (denied != null) return denied;
 
-            var userId = resource.ReportedByUserId.Value;
+            var caller = HttpContext.GetCaller()!;
+            var userId = caller.IsPrivileged() && resource.ReportedByUserId > 0
+                ? resource.ReportedByUserId.Value
+                : caller.Id;
+            if (userId <= 0)
+                return BadRequest(new { message = "ReportedByUserId is required" });
 
             // Verify user is an owner
             var isOwner = await _profilesFacade.IsUserAnOwner(userId);
@@ -119,7 +123,7 @@ public class ServiceRequestsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating service request");
-            return StatusCode(500, new { message = "Internal server error", error = ex.Message });
+            return StatusCode(500, new { message = "Internal server error" });
         }
     }
 
@@ -146,7 +150,7 @@ public class ServiceRequestsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error fetching all service requests");
-            return StatusCode(500, new { message = "Internal server error", error = ex.Message });
+            return StatusCode(500, new { message = "Internal server error" });
         }
     }
 
@@ -178,7 +182,7 @@ public class ServiceRequestsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error fetching service request {ServiceRequestId}", serviceRequestId);
-            return StatusCode(500, new { message = "Internal server error", error = ex.Message });
+            return StatusCode(500, new { message = "Internal server error" });
         }
     }
 
@@ -204,7 +208,7 @@ public class ServiceRequestsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error fetching service requests for equipment {EquipmentId}", equipmentId);
-            return StatusCode(500, new { message = "Internal server error", error = ex.Message });
+            return StatusCode(500, new { message = "Internal server error" });
         }
     }
 
@@ -237,7 +241,7 @@ public class ServiceRequestsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error updating service request {ServiceRequestId}", serviceRequestId);
-            return StatusCode(500, new { message = "Internal server error", error = ex.Message });
+            return StatusCode(500, new { message = "Internal server error" });
         }
     }
 
@@ -270,7 +274,7 @@ public class ServiceRequestsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error assigning technician to service request {ServiceRequestId}", serviceRequestId);
-            return StatusCode(500, new { message = "Internal server error", error = ex.Message });
+            return StatusCode(500, new { message = "Internal server error" });
         }
     }
 
@@ -303,7 +307,7 @@ public class ServiceRequestsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error adding feedback to service request {ServiceRequestId}", serviceRequestId);
-            return StatusCode(500, new { message = "Internal server error", error = ex.Message });
+            return StatusCode(500, new { message = "Internal server error" });
         }
     }
 
@@ -356,7 +360,7 @@ public class ServiceRequestsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error updating status for service request {ServiceRequestId}", serviceRequestId);
-            return StatusCode(500, new { message = "Internal server error", error = ex.Message });
+            return StatusCode(500, new { message = "Internal server error" });
         }
     }
 
@@ -375,8 +379,12 @@ public class ServiceRequestsController : ControllerBase
         OperationId = "GetMarketplaceServiceRequests")]
     [SwaggerResponse(StatusCodes.Status200OK, "List of available service requests")]
     [SwaggerResponse(StatusCodes.Status403Forbidden, "Only Providers can access the marketplace")]
-    public async Task<IActionResult> GetMarketplaceServiceRequests([FromQuery] int userId)
+    public async Task<IActionResult> GetMarketplaceServiceRequests([FromQuery] int userId = 0)
     {
+        var denied = HttpContext.EnsureSelfOrPrivileged(userId);
+        if (denied != null) return denied;
+        if (userId == 0) userId = HttpContext.GetCaller()!.Id;
+
         try
         {
             // Verify user is a Provider
@@ -443,10 +451,16 @@ public class ServiceRequestsController : ControllerBase
     [SwaggerResponse(StatusCodes.Status404NotFound, "Service request not found")]
     public async Task<IActionResult> AcceptServiceRequest(int serviceRequestId, [FromBody] AcceptServiceRequestResource resource)
     {
+        var denied = HttpContext.EnsureSelfOrPrivileged(resource.UserId);
+        if (denied != null) return denied;
+        var acceptingUserId = resource.UserId > 0 && HttpContext.GetCaller()!.IsPrivileged()
+            ? resource.UserId
+            : HttpContext.GetCaller()!.Id;
+
         try
         {
             // Verify user is a Provider
-            var providerId = await _profilesFacade.FetchRenterProviderIdByUserId(resource.UserId);
+            var providerId = await _profilesFacade.FetchRenterProviderIdByUserId(acceptingUserId);
             if (providerId == 0)
                 return StatusCode(StatusCodes.Status403Forbidden,
                     new { message = "Only Providers can accept service requests" });
