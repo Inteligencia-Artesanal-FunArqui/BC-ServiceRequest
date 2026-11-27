@@ -116,7 +116,6 @@ public class ServiceRequestCommandService : IServiceRequestCommandService
             };
 
             await publishEndpoint.Publish(technicianAssignedEvent);
-            Console.WriteLine($"[ServiceRequest] Published TechnicianAssignedEvent for SR {serviceRequest.Id}");
         }
         catch (Exception ex)
         {
@@ -204,7 +203,6 @@ public class ServiceRequestCommandService : IServiceRequestCommandService
                 };
 
                 await publishEndpoint.Publish(serviceRequestAcceptedEvent);
-                Console.WriteLine($"[ServiceRequest] Published ServiceRequestAcceptedEvent for SR {serviceRequest.Id}");
             }
             catch (Exception ex)
             {
