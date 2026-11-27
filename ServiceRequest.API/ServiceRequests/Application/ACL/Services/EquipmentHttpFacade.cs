@@ -1,3 +1,4 @@
+using OsitoPolar.Shared.Caching;
 using System.Net.Http.Json;
 using OsitoPolar.ServiceRequests.Service.Shared.Interfaces.ACL;
 
@@ -9,16 +10,21 @@ namespace OsitoPolar.ServiceRequests.Service.ServiceRequests.Application.ACL.Ser
 /// </summary>
 public class EquipmentHttpFacade : IEquipmentContextFacade
 {
+    private readonly LookupCache? _lookups;
     private readonly HttpClient _httpClient;
     private readonly ILogger<EquipmentHttpFacade> _logger;
 
-    public EquipmentHttpFacade(HttpClient httpClient, ILogger<EquipmentHttpFacade> logger)
+    public EquipmentHttpFacade(HttpClient httpClient, ILogger<EquipmentHttpFacade> logger, LookupCache? lookups = null)
     {
+        _lookups = lookups;
         _httpClient = httpClient;
         _logger = logger;
     }
 
-    public async Task<bool> EquipmentExists(int equipmentId)
+    public Task<bool> EquipmentExists(int equipmentId) =>
+        LookupCache.Cached(_lookups, $"EquipmentHttpFacade:EquipmentExists:{equipmentId}", () => EquipmentExistsCore(equipmentId));
+
+    private async Task<bool> EquipmentExistsCore(int equipmentId)
     {
         try
         {
@@ -37,7 +43,10 @@ public class EquipmentHttpFacade : IEquipmentContextFacade
         }
     }
 
-    public async Task<bool> IsEquipmentOwnedBy(int equipmentId, int ownerId)
+    public Task<bool> IsEquipmentOwnedBy(int equipmentId, int ownerId) =>
+        LookupCache.Cached(_lookups, $"EquipmentHttpFacade:IsEquipmentOwnedBy:{equipmentId}:{ownerId}", () => IsEquipmentOwnedByCore(equipmentId, ownerId));
+
+    private async Task<bool> IsEquipmentOwnedByCore(int equipmentId, int ownerId)
     {
         try
         {

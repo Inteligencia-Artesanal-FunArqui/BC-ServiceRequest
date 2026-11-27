@@ -1,17 +1,23 @@
+using OsitoPolar.Shared.Caching;
 namespace OsitoPolar.ServiceRequests.Service.Infrastructure.External.Http;
 
 public class EquipmentHttpFacade : IEquipmentHttpFacade
 {
+    private readonly LookupCache? _lookups;
     private readonly HttpClient _httpClient;
     private readonly ILogger<EquipmentHttpFacade> _logger;
 
-    public EquipmentHttpFacade(HttpClient httpClient, ILogger<EquipmentHttpFacade> logger)
+    public EquipmentHttpFacade(HttpClient httpClient, ILogger<EquipmentHttpFacade> logger, LookupCache? lookups = null)
     {
+        _lookups = lookups;
         _httpClient = httpClient;
         _logger = logger;
     }
 
-    public async Task<bool> EquipmentExistsAsync(int equipmentId)
+    public Task<bool> EquipmentExistsAsync(int equipmentId) =>
+        LookupCache.Cached(_lookups, $"EquipmentHttpFacade:EquipmentExistsAsync:{equipmentId}", () => EquipmentExistsAsyncCore(equipmentId));
+
+    private async Task<bool> EquipmentExistsAsyncCore(int equipmentId)
     {
         try
         {
