@@ -130,7 +130,7 @@ public class ProfilesHttpFacade : IProfilesContextFacade
         {
             _logger.LogInformation("Checking if user {UserId} is a renter/provider", userId);
 
-            var response = await _httpClient.GetAsync($"/api/v1/profiles/renter-providers/by-user/{userId}");
+            var response = await _httpClient.GetAsync($"/api/v1/profiles/providers/by-user/{userId}");
 
             if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
@@ -158,7 +158,7 @@ public class ProfilesHttpFacade : IProfilesContextFacade
         {
             _logger.LogInformation("Fetching renter/provider ID for user {UserId}", userId);
 
-            var response = await _httpClient.GetAsync($"/api/v1/profiles/renter-providers/by-user/{userId}");
+            var response = await _httpClient.GetAsync($"/api/v1/profiles/providers/by-user/{userId}");
 
             if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
