@@ -238,6 +238,14 @@ public class ServiceRequestsController : ControllerBase
             var updatedResource = ServiceRequestResourceFromEntityAssembler.ToResourceFromEntity(updatedServiceRequest);
             return Ok(updatedResource);
         }
+        catch (OsitoPolar.ServiceRequests.Service.Shared.Domain.Exceptions.InvalidStatusTransitionException ex)
+        {
+            return Conflict(new ProblemDetails { Status = 409, Title = "Invalid status transition", Detail = ex.Message });
+        }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails { Status = 409, Title = "Conflict", Detail = "The service request was modified concurrently. Reload and retry." });
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error updating service request {ServiceRequestId}", serviceRequestId);
@@ -270,6 +278,14 @@ public class ServiceRequestsController : ControllerBase
 
             var updatedResource = ServiceRequestResourceFromEntityAssembler.ToResourceFromEntity(updatedServiceRequest);
             return Ok(updatedResource);
+        }
+        catch (OsitoPolar.ServiceRequests.Service.Shared.Domain.Exceptions.InvalidStatusTransitionException ex)
+        {
+            return Conflict(new ProblemDetails { Status = 409, Title = "Invalid status transition", Detail = ex.Message });
+        }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails { Status = 409, Title = "Conflict", Detail = "The service request was modified concurrently. Reload and retry." });
         }
         catch (Exception ex)
         {
@@ -356,6 +372,14 @@ public class ServiceRequestsController : ControllerBase
             {
                 return BadRequest(new { message = "Invalid status value. Use 'rejected' or 'cancelled'." });
             }
+        }
+        catch (OsitoPolar.ServiceRequests.Service.Shared.Domain.Exceptions.InvalidStatusTransitionException ex)
+        {
+            return Conflict(new ProblemDetails { Status = 409, Title = "Invalid status transition", Detail = ex.Message });
+        }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails { Status = 409, Title = "Conflict", Detail = "The service request was modified concurrently. Reload and retry." });
         }
         catch (Exception ex)
         {
@@ -475,10 +499,10 @@ public class ServiceRequestsController : ControllerBase
             if (serviceRequest == null)
             {
                 _logger.LogWarning("[Accept] Service request {ServiceRequestId} already accepted by another provider", serviceRequestId);
-                return BadRequest(new
+                return Conflict(new ProblemDetails
                 {
-                    success = false,
-                    message = "Service request is no longer available (already accepted by another provider)"
+                    Status = 409, Title = "Conflict",
+                    Detail = "Service request is no longer available (already accepted by another provider)"
                 });
             }
 
@@ -492,6 +516,14 @@ public class ServiceRequestsController : ControllerBase
                 message = "Service request accepted successfully! You can now start working on it.",
                 serviceRequest = responseResource
             });
+        }
+        catch (OsitoPolar.ServiceRequests.Service.Shared.Domain.Exceptions.InvalidStatusTransitionException ex)
+        {
+            return Conflict(new ProblemDetails { Status = 409, Title = "Invalid status transition", Detail = ex.Message });
+        }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails { Status = 409, Title = "Conflict", Detail = "The service request was modified concurrently. Reload and retry." });
         }
         catch (Exception ex)
         {

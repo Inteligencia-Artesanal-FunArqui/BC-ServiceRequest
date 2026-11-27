@@ -65,13 +65,11 @@ public class ServiceRequestCommandService : IServiceRequestCommandService
         var serviceRequest = await serviceRequestRepository.FindByIdAsync(command.Id);
         if (serviceRequest is null) return null; 
 
-        serviceRequest.UpdateStatus(command.Status);
-        serviceRequest.AssignTechnician(command.AssignedTechnicianId ?? 0); 
-        
         if (command.AssignedTechnicianId.HasValue)
         {
             serviceRequest.AssignTechnician(command.AssignedTechnicianId.Value);
         }
+        serviceRequest.UpdateStatus(command.Status);
         
         // serviceRequest.UpdateTitle(command.Title);
         // serviceRequest.UpdateDescription(command.Description);
@@ -178,7 +176,10 @@ public class ServiceRequestCommandService : IServiceRequestCommandService
 
         try
         {
-            serviceRequest.AcceptByProvider(command.ProviderId);
+            // Idempotent for the same provider; a concurrent winner makes the save conflict (-> null / 409).
+            var changed = serviceRequest.AcceptByProvider(command.ProviderId);
+            if (!changed) return serviceRequest;
+
             serviceRequestRepository.Update(serviceRequest);
             await unitOfWork.CompleteAsync();
 
@@ -237,9 +238,9 @@ public class ServiceRequestCommandService : IServiceRequestCommandService
 
             return serviceRequest;
         }
-        catch (InvalidOperationException)
+        catch (Exception ex) when (ex is InvalidOperationException || ex is Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
         {
-            // Service request already accepted by another provider
+            // Service request already accepted by another provider (or lost the race)
             return null;
         }
     }

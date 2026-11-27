@@ -55,6 +55,8 @@ builder.Services.AddScoped<ITokenService, TokenService>();
 builder.Services.AddTransient<ServiceTokenHandler>();
 
 // Dependency Injection - Repositories
+builder.Services.AddScoped<OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Inbox.IInbox, OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Inbox.EfInbox>();
+OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Idempotency.IdempotencyExtensions.AddIdempotency(builder.Services);
 builder.Services.AddScoped<IServiceRequestRepository, ServiceRequestRepository>();
 
 // Dependency Injection - Shared Services
@@ -199,6 +201,10 @@ app.UseCors("AllowAllPolicy");
 
 // JWT Authorization Middleware - validates tokens and sets HttpContext.Items["User"]
 app.UseRequestAuthorization();
+
+// Optional Idempotency-Key on POST (after auth so the caller is known)
+OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Idempotency.IdempotencyExtensions.UseIdempotency(app,
+    ctx => (ctx.Items["User"] as OsitoPolar.ServiceRequests.Service.Shared.Domain.Model.User)?.Id ?? 0);
 
 app.UseAuthorization();
 
