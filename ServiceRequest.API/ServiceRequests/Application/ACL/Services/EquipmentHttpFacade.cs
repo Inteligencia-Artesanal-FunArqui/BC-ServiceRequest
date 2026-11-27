@@ -24,7 +24,7 @@ public class EquipmentHttpFacade : IEquipmentContextFacade
         {
             _logger.LogInformation("Checking if equipment {EquipmentId} exists", equipmentId);
 
-            var response = await _httpClient.GetAsync($"/api/v1/equipment/{equipmentId}");
+            var response = await _httpClient.GetAsync($"/api/v1/equipments/{equipmentId}");
 
             var exists = response.IsSuccessStatusCode;
             _logger.LogInformation("Equipment {EquipmentId} exists: {Exists}", equipmentId, exists);
@@ -46,7 +46,7 @@ public class EquipmentHttpFacade : IEquipmentContextFacade
                 equipmentId,
                 ownerId);
 
-            var response = await _httpClient.GetAsync($"/api/v1/equipment/{equipmentId}");
+            var response = await _httpClient.GetAsync($"/api/v1/equipments/{equipmentId}");
 
             if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
@@ -89,7 +89,7 @@ public class EquipmentHttpFacade : IEquipmentContextFacade
         {
             _logger.LogInformation("Fetching equipment IDs for owner {OwnerId}", ownerId);
 
-            var response = await _httpClient.GetAsync($"/api/v1/equipment/owner/{ownerId}");
+            var response = await _httpClient.GetAsync($"/api/v1/equipments/owners/{ownerId}");
 
             if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
@@ -127,7 +127,7 @@ public class EquipmentHttpFacade : IEquipmentContextFacade
         {
             _logger.LogInformation("Fetching equipment details for {EquipmentId}", equipmentId);
 
-            var response = await _httpClient.GetAsync($"/api/v1/equipment/{equipmentId}");
+            var response = await _httpClient.GetAsync($"/api/v1/equipments/{equipmentId}");
 
             if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
             {

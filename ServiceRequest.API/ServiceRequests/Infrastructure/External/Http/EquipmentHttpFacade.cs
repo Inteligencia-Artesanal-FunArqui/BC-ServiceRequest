@@ -15,7 +15,7 @@ public class EquipmentHttpFacade : IEquipmentHttpFacade
     {
         try
         {
-            var response = await _httpClient.GetAsync($"/api/v1/equipment/{equipmentId}");
+            var response = await _httpClient.GetAsync($"/api/v1/equipments/{equipmentId}");
 
             if (response.IsSuccessStatusCode)
             {
