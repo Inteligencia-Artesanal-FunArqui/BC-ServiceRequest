@@ -1,6 +1,9 @@
 using System.Net.Mime;
 using Microsoft.AspNetCore.Mvc;
+using OsitoPolar.ServiceRequests.Service.Domain.Model.Aggregates;
 using OsitoPolar.ServiceRequests.Service.Domain.Model.Queries;
+using OsitoPolar.ServiceRequests.Service.Shared.Contracts;
+using OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Tokens.JWT.Services;
 using OsitoPolar.ServiceRequests.Service.Domain.Model.ValueObjects;
 using OsitoPolar.ServiceRequests.Service.Domain.Repositories;
 using OsitoPolar.ServiceRequests.Service.Domain.Services;
@@ -9,6 +12,7 @@ using OsitoPolar.ServiceRequests.Service.Interfaces.REST.Transform;
 using Swashbuckle.AspNetCore.Annotations;
 using OsitoPolar.ServiceRequests.Service.Domain.Model.Commands;
 using OsitoPolar.ServiceRequests.Service.Shared.Interfaces.ACL;
+using OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Pipeline.Middleware;
 
 namespace OsitoPolar.ServiceRequests.Service.Interfaces.REST;
 
@@ -61,13 +65,16 @@ public class ServiceRequestsController : ControllerBase
     {
         try
         {
-            // For Phase 2: Get userId from ReportedByUserId (later this will come from JWT token)
-            if (!resource.ReportedByUserId.HasValue || resource.ReportedByUserId.Value <= 0)
-            {
-                return BadRequest(new { message = "ReportedByUserId is required" });
-            }
+            // Identity comes from the token; a body id is only honoured for admin/service callers
+            var denied = HttpContext.EnsureSelfOrPrivileged(resource.ReportedByUserId);
+            if (denied != null) return denied;
 
-            var userId = resource.ReportedByUserId.Value;
+            var caller = HttpContext.GetCaller()!;
+            var userId = caller.IsPrivileged() && resource.ReportedByUserId > 0
+                ? resource.ReportedByUserId.Value
+                : caller.Id;
+            if (userId <= 0)
+                return BadRequest(new { message = "ReportedByUserId is required" });
 
             // Verify user is an owner
             var isOwner = await _profilesFacade.IsUserAnOwner(userId);
@@ -105,7 +112,9 @@ public class ServiceRequestsController : ControllerBase
                     new { message = "You can only create service requests for your own equipment" });
             }
 
-            var createServiceRequestCommand = CreateServiceRequestCommandFromResourceAssembler.ToCommandFromResource(resource);
+            // The requester is the caller's owner profile, never a client-supplied id
+            var clientId = caller.IsPrivileged() && resource.ClientId > 0 ? resource.ClientId : ownerId;
+            var createServiceRequestCommand = CreateServiceRequestCommandFromResourceAssembler.ToCommandFromResource(resource with { ClientId = clientId });
             var serviceRequest = await _serviceRequestCommandService.Handle(createServiceRequestCommand);
 
             if (serviceRequest is null)
@@ -119,35 +128,53 @@ public class ServiceRequestsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error creating service request");
-            return StatusCode(500, new { message = "Internal server error", error = ex.Message });
+            return StatusCode(500, new { message = "Internal server error" });
         }
     }
 
     /// <summary>
-    /// Gets all service requests in the system.
-    /// For Phase 2, returns all requests (later filtered by authentication)
+    /// Lists the caller's service requests. Owners see their own, providers see assigned + marketplace
+    /// (pending), admin/service see all. Filters: status (snake_case), equipmentId; paging via page/pageSize.
     /// </summary>
     [HttpGet]
     [SwaggerOperation(
-        Summary = "Get All Service Requests",
-        Description = "Returns a list of all service requests",
+        Summary = "Get Service Requests (caller scoped)",
+        Description = "Returns the service requests visible to the caller, with X-Total-Count",
         OperationId = "GetAllServiceRequests")]
     [SwaggerResponse(StatusCodes.Status200OK, "List of service requests", typeof(IEnumerable<ServiceRequestResource>))]
-    public async Task<IActionResult> GetAllServiceRequests()
+    public async Task<IActionResult> GetAllServiceRequests(
+        [FromQuery] string? status, [FromQuery] int? equipmentId, [FromQuery] int? page, [FromQuery] int? pageSize)
     {
-        try
-        {
-            var getAllServiceRequestsQuery = new GetAllServiceRequestsQuery();
-            var serviceRequests = await _serviceRequestQueryService.Handle(getAllServiceRequestsQuery);
+        var caller = HttpContext.GetCaller();
+        if (caller == null) return Unauthorized(new ProblemDetails { Status = 401, Title = "Unauthorized" });
 
-            var resources = serviceRequests.Select(ServiceRequestResourceFromEntityAssembler.ToResourceFromEntity).ToList();
-            return Ok(resources);
-        }
-        catch (Exception ex)
+        var all = await _serviceRequestQueryService.Handle(new GetAllServiceRequestsQuery());
+        IEnumerable<ServiceRequest> visible;
+        if (caller.IsPrivileged()) visible = all;
+        else if (caller.Role.Equals(Roles.Owner, StringComparison.OrdinalIgnoreCase))
         {
-            _logger.LogError(ex, "Error fetching all service requests");
-            return StatusCode(500, new { message = "Internal server error", error = ex.Message });
+            var ownerId = await _profilesFacade.FetchOwnerIdByUserId(caller.Id);
+            visible = ownerId == 0 ? Enumerable.Empty<ServiceRequest>() : all.Where(r => r.ClientId == ownerId);
         }
+        else if (caller.Role.Equals(Roles.Provider, StringComparison.OrdinalIgnoreCase))
+        {
+            var providerId = await _profilesFacade.FetchRenterProviderIdByUserId(caller.Id);
+            visible = providerId == 0
+                ? Enumerable.Empty<ServiceRequest>()
+                : all.Where(r => r.CompanyId == providerId || r.Status == EServiceRequestStatus.Pending);
+        }
+        else visible = Enumerable.Empty<ServiceRequest>();
+
+        if (!string.IsNullOrWhiteSpace(status))
+        {
+            var key = SnakeCase.Key(status);
+            visible = visible.Where(r => SnakeCase.Key(r.Status.ToString()) == key);
+        }
+        if (equipmentId.HasValue) visible = visible.Where(r => r.EquipmentId == equipmentId.Value);
+
+        var resources = visible.OrderByDescending(r => r.RequestTime)
+            .Select(ServiceRequestResourceFromEntityAssembler.ToResourceFromEntity).ToList();
+        return this.PagedOk(resources, page, pageSize);
     }
 
     /// <summary>
@@ -172,13 +199,17 @@ public class ServiceRequestsController : ControllerBase
                 return NotFound(new { message = "Service request not found" });
             }
 
+            // Participants only (requesting owner, assigned provider, privileged); providers may also see pending ones (marketplace).
+            var denied = await DenyUnlessParticipant(serviceRequest, pendingVisibleToProviders: true);
+            if (denied != null) return denied;
+
             var resource = ServiceRequestResourceFromEntityAssembler.ToResourceFromEntity(serviceRequest);
             return Ok(resource);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error fetching service request {ServiceRequestId}", serviceRequestId);
-            return StatusCode(500, new { message = "Internal server error", error = ex.Message });
+            return StatusCode(500, new { message = "Internal server error" });
         }
     }
 
@@ -198,13 +229,17 @@ public class ServiceRequestsController : ControllerBase
             var query = new GetServiceRequestsByEquipmentIdQuery(equipmentId);
             var serviceRequests = await _serviceRequestQueryService.Handle(query);
 
-            var resources = serviceRequests.Select(ServiceRequestResourceFromEntityAssembler.ToResourceFromEntity).ToList();
+            var visible = new List<ServiceRequest>();
+            foreach (var sr in serviceRequests)
+                if (await DenyUnlessParticipant(sr, pendingVisibleToProviders: true) == null) visible.Add(sr);
+
+            var resources = visible.Select(ServiceRequestResourceFromEntityAssembler.ToResourceFromEntity).ToList();
             return Ok(resources);
         }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error fetching service requests for equipment {EquipmentId}", equipmentId);
-            return StatusCode(500, new { message = "Internal server error", error = ex.Message });
+            return StatusCode(500, new { message = "Internal server error" });
         }
     }
 
@@ -221,6 +256,8 @@ public class ServiceRequestsController : ControllerBase
     [SwaggerResponse(StatusCodes.Status400BadRequest, "Failed to update service request")]
     public async Task<IActionResult> UpdateServiceRequest([FromRoute] int serviceRequestId, [FromBody] UpdateServiceRequestResource resource)
     {
+        var accessError = await DenyUnlessWriter(serviceRequestId);
+        if (accessError != null) return accessError;
         try
         {
             var updateServiceRequestCommand = UpdateServiceRequestCommandFromResourceAssembler.ToCommandFromResource(serviceRequestId, resource);
@@ -234,10 +271,18 @@ public class ServiceRequestsController : ControllerBase
             var updatedResource = ServiceRequestResourceFromEntityAssembler.ToResourceFromEntity(updatedServiceRequest);
             return Ok(updatedResource);
         }
+        catch (OsitoPolar.ServiceRequests.Service.Shared.Domain.Exceptions.InvalidStatusTransitionException ex)
+        {
+            return Conflict(new ProblemDetails { Status = 409, Title = "Invalid status transition", Detail = ex.Message });
+        }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails { Status = 409, Title = "Conflict", Detail = "The service request was modified concurrently. Reload and retry." });
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error updating service request {ServiceRequestId}", serviceRequestId);
-            return StatusCode(500, new { message = "Internal server error", error = ex.Message });
+            return StatusCode(500, new { message = "Internal server error" });
         }
     }
 
@@ -245,6 +290,8 @@ public class ServiceRequestsController : ControllerBase
     /// Assigns a technician to a service request.
     /// </summary>
     [HttpPut("{serviceRequestId:int}/technician")]
+    [HttpPut("{serviceRequestId:int}/assign-technician")]
+    [RequireRoles("provider", "admin", "service")]
     [SwaggerOperation(
         Summary = "Assign Technician to Service Request",
         Description = "Assigns a technician to a service request, updating its status to Accepted",
@@ -267,10 +314,18 @@ public class ServiceRequestsController : ControllerBase
             var updatedResource = ServiceRequestResourceFromEntityAssembler.ToResourceFromEntity(updatedServiceRequest);
             return Ok(updatedResource);
         }
+        catch (OsitoPolar.ServiceRequests.Service.Shared.Domain.Exceptions.InvalidStatusTransitionException ex)
+        {
+            return Conflict(new ProblemDetails { Status = 409, Title = "Invalid status transition", Detail = ex.Message });
+        }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails { Status = 409, Title = "Conflict", Detail = "The service request was modified concurrently. Reload and retry." });
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error assigning technician to service request {ServiceRequestId}", serviceRequestId);
-            return StatusCode(500, new { message = "Internal server error", error = ex.Message });
+            return StatusCode(500, new { message = "Internal server error" });
         }
     }
 
@@ -287,6 +342,8 @@ public class ServiceRequestsController : ControllerBase
     [SwaggerResponse(StatusCodes.Status404NotFound, "Service Request not found")]
     public async Task<IActionResult> AddCustomerFeedback(int serviceRequestId, [FromBody] AddCustomerFeedbackToServiceRequestResource resource)
     {
+        var accessError = await DenyUnlessWriter(serviceRequestId);
+        if (accessError != null) return accessError;
         try
         {
             var command = AddCustomerFeedbackToServiceRequestCommandFromResourceAssembler.ToCommandFromResource(serviceRequestId, resource);
@@ -303,7 +360,7 @@ public class ServiceRequestsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error adding feedback to service request {ServiceRequestId}", serviceRequestId);
-            return StatusCode(500, new { message = "Internal server error", error = ex.Message });
+            return StatusCode(500, new { message = "Internal server error" });
         }
     }
 
@@ -320,6 +377,8 @@ public class ServiceRequestsController : ControllerBase
     [SwaggerResponse(StatusCodes.Status404NotFound, "Service Request not found")]
     public async Task<IActionResult> UpdateServiceRequestStatus(int serviceRequestId, [FromBody] UpdateServiceRequestStatusResource resource)
     {
+        var accessError = await DenyUnlessWriter(serviceRequestId);
+        if (accessError != null) return accessError;
         try
         {
             var status = resource?.NewStatus;
@@ -353,12 +412,103 @@ public class ServiceRequestsController : ControllerBase
                 return BadRequest(new { message = "Invalid status value. Use 'rejected' or 'cancelled'." });
             }
         }
+        catch (OsitoPolar.ServiceRequests.Service.Shared.Domain.Exceptions.InvalidStatusTransitionException ex)
+        {
+            return Conflict(new ProblemDetails { Status = 409, Title = "Invalid status transition", Detail = ex.Message });
+        }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails { Status = 409, Title = "Conflict", Detail = "The service request was modified concurrently. Reload and retry." });
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "Error updating status for service request {ServiceRequestId}", serviceRequestId);
-            return StatusCode(500, new { message = "Internal server error", error = ex.Message });
+            return StatusCode(500, new { message = "Internal server error" });
         }
     }
+
+    /// <summary>Provider (or admin) rejects a pending service request. Frontend alias of PUT status=rejected.</summary>
+    [HttpPut("{serviceRequestId:int}/reject")]
+    [RequireRoles("provider", "admin", "service")]
+    [SwaggerOperation(Summary = "Reject Service Request", OperationId = "RejectServiceRequest")]
+    public async Task<IActionResult> RejectServiceRequest(int serviceRequestId)
+    {
+        var sr = await _serviceRequestCommandService.Handle(new RejectServiceRequestCommand(serviceRequestId));
+        if (sr == null) return NotFoundProblem();
+        return Ok(ServiceRequestResourceFromEntityAssembler.ToResourceFromEntity(sr));
+    }
+
+    /// <summary>Requester (or assigned provider / admin) cancels a service request.</summary>
+    [HttpPut("{serviceRequestId:int}/cancel")]
+    [SwaggerOperation(Summary = "Cancel Service Request", OperationId = "CancelServiceRequest")]
+    public async Task<IActionResult> CancelServiceRequest(int serviceRequestId)
+    {
+        var (sr, error) = await LoadForCancel(serviceRequestId);
+        if (error != null) return error;
+        var cancelled = await _serviceRequestCommandService.Handle(new CancelServiceRequestCommand(serviceRequestId));
+        return Ok(ServiceRequestResourceFromEntityAssembler.ToResourceFromEntity(cancelled!));
+    }
+
+    /// <summary>Soft delete: the owner cancels their own request, only while it is still pending.</summary>
+    [HttpDelete("{serviceRequestId:int}")]
+    [SwaggerOperation(Summary = "Delete (cancel) pending Service Request", OperationId = "DeleteServiceRequest")]
+    public async Task<IActionResult> DeleteServiceRequest(int serviceRequestId)
+    {
+        var (sr, error) = await LoadForCancel(serviceRequestId);
+        if (error != null) return error;
+        if (sr!.Status != EServiceRequestStatus.Pending)
+            return Problem(409, "Conflict", "Only pending service requests can be deleted.");
+        var cancelled = await _serviceRequestCommandService.Handle(new CancelServiceRequestCommand(serviceRequestId));
+        return Ok(ServiceRequestResourceFromEntityAssembler.ToResourceFromEntity(cancelled!));
+    }
+
+    private async Task<(ServiceRequest?, IActionResult?)> LoadForCancel(int serviceRequestId)
+    {
+        var caller = HttpContext.GetCaller();
+        if (caller == null) return (null, Problem(401, "Unauthorized", null));
+        var sr = await _serviceRequestRepository.FindByIdAsync(serviceRequestId);
+        if (sr == null) return (null, NotFoundProblem());
+        if (!caller.IsPrivileged())
+        {
+            var isRequester = caller.Role.Equals(Roles.Owner, StringComparison.OrdinalIgnoreCase)
+                && await _profilesFacade.FetchOwnerIdByUserId(caller.Id) is var ownerId && ownerId != 0 && ownerId == sr.ClientId;
+            var isProvider = !isRequester && caller.Role.Equals(Roles.Provider, StringComparison.OrdinalIgnoreCase)
+                && await _profilesFacade.FetchRenterProviderIdByUserId(caller.Id) is var providerId && providerId != 0 && providerId == sr.CompanyId;
+            if (!isRequester && !isProvider)
+                return (null, Problem(403, "Forbidden", "You cannot modify this service request."));
+        }
+        return (sr, null);
+    }
+
+    /// <summary>Privileged callers pass; everyone else must be the requesting owner or the assigned provider (404 if missing).</summary>
+    private async Task<IActionResult?> DenyUnlessWriter(int serviceRequestId)
+    {
+        var caller = HttpContext.GetCaller();
+        if (caller == null) return Problem(401, "Unauthorized", null);
+        if (caller.IsPrivileged()) return null;
+        return (await LoadForCancel(serviceRequestId)).Item2;
+    }
+
+    /// <summary>403 unless the caller is privileged, the requesting owner, the assigned provider, or (optionally) a provider looking at a pending request.</summary>
+    private async Task<IActionResult?> DenyUnlessParticipant(ServiceRequest sr, bool pendingVisibleToProviders = false)
+    {
+        var caller = HttpContext.GetCaller();
+        if (caller == null) return Problem(401, "Unauthorized", null);
+        if (caller.IsPrivileged()) return null;
+        if (caller.Role.Equals(Roles.Owner, StringComparison.OrdinalIgnoreCase)
+            && await _profilesFacade.FetchOwnerIdByUserId(caller.Id) is var ownerId && ownerId != 0 && ownerId == sr.ClientId)
+            return null;
+        if (caller.Role.Equals(Roles.Provider, StringComparison.OrdinalIgnoreCase)
+            && await _profilesFacade.FetchRenterProviderIdByUserId(caller.Id) is var providerId && providerId != 0
+            && (providerId == sr.CompanyId || (pendingVisibleToProviders && sr.Status == EServiceRequestStatus.Pending)))
+            return null;
+        return Problem(403, "Forbidden", "You cannot access this service request.");
+    }
+
+    private ObjectResult Problem(int status, string title, string? detail) =>
+        new(new ProblemDetails { Status = status, Title = title, Detail = detail }) { StatusCode = status };
+
+    private ObjectResult NotFoundProblem() => Problem(404, "Not found", "Service request not found.");
 
     // ==========================================
     // MARKETPLACE ENDPOINTS (Uber-style system)
@@ -375,8 +525,12 @@ public class ServiceRequestsController : ControllerBase
         OperationId = "GetMarketplaceServiceRequests")]
     [SwaggerResponse(StatusCodes.Status200OK, "List of available service requests")]
     [SwaggerResponse(StatusCodes.Status403Forbidden, "Only Providers can access the marketplace")]
-    public async Task<IActionResult> GetMarketplaceServiceRequests([FromQuery] int userId)
+    public async Task<IActionResult> GetMarketplaceServiceRequests([FromQuery] int userId = 0)
     {
+        var denied = HttpContext.EnsureSelfOrPrivileged(userId);
+        if (denied != null) return denied;
+        if (userId == 0) userId = HttpContext.GetCaller()!.Id;
+
         try
         {
             // Verify user is a Provider
@@ -405,9 +559,9 @@ public class ServiceRequestsController : ControllerBase
                     description = request.Description,
                     issueDetails = request.IssueDetails,
                     requestTime = request.RequestTime,
-                    status = request.Status.ToString(),
-                    priority = request.Priority.ToString(),
-                    urgency = request.Urgency.ToString(),
+                    status = SnakeCase.Of(request.Status),
+                    priority = SnakeCase.Of(request.Priority),
+                    urgency = SnakeCase.Of(request.Urgency),
                     isEmergency = request.IsEmergency,
                     serviceType = request.ServiceType.ToString(),
                     scheduledDate = request.ScheduledDate,
@@ -424,7 +578,7 @@ public class ServiceRequestsController : ControllerBase
         catch (Exception ex)
         {
             _logger.LogError(ex, "[Marketplace] Error getting marketplace requests");
-            return BadRequest(new { message = ex.Message });
+            return Problem(500, "Internal server error", "An unexpected error occurred.");
         }
     }
 
@@ -443,10 +597,16 @@ public class ServiceRequestsController : ControllerBase
     [SwaggerResponse(StatusCodes.Status404NotFound, "Service request not found")]
     public async Task<IActionResult> AcceptServiceRequest(int serviceRequestId, [FromBody] AcceptServiceRequestResource resource)
     {
+        var denied = HttpContext.EnsureSelfOrPrivileged(resource.UserId);
+        if (denied != null) return denied;
+        var acceptingUserId = resource.UserId > 0 && HttpContext.GetCaller()!.IsPrivileged()
+            ? resource.UserId
+            : HttpContext.GetCaller()!.Id;
+
         try
         {
             // Verify user is a Provider
-            var providerId = await _profilesFacade.FetchRenterProviderIdByUserId(resource.UserId);
+            var providerId = await _profilesFacade.FetchRenterProviderIdByUserId(acceptingUserId);
             if (providerId == 0)
                 return StatusCode(StatusCodes.Status403Forbidden,
                     new { message = "Only Providers can accept service requests" });
@@ -461,10 +621,10 @@ public class ServiceRequestsController : ControllerBase
             if (serviceRequest == null)
             {
                 _logger.LogWarning("[Accept] Service request {ServiceRequestId} already accepted by another provider", serviceRequestId);
-                return BadRequest(new
+                return Conflict(new ProblemDetails
                 {
-                    success = false,
-                    message = "Service request is no longer available (already accepted by another provider)"
+                    Status = 409, Title = "Conflict",
+                    Detail = "Service request is no longer available (already accepted by another provider)"
                 });
             }
 
@@ -479,14 +639,22 @@ public class ServiceRequestsController : ControllerBase
                 serviceRequest = responseResource
             });
         }
+        catch (OsitoPolar.ServiceRequests.Service.Shared.Domain.Exceptions.InvalidStatusTransitionException ex)
+        {
+            return Conflict(new ProblemDetails { Status = 409, Title = "Invalid status transition", Detail = ex.Message });
+        }
+        catch (Microsoft.EntityFrameworkCore.DbUpdateConcurrencyException)
+        {
+            return Conflict(new ProblemDetails { Status = 409, Title = "Conflict", Detail = "The service request was modified concurrently. Reload and retry." });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new ProblemDetails { Status = 409, Title = "Conflict", Detail = ex.Message });
+        }
         catch (Exception ex)
         {
             _logger.LogError(ex, "[Accept] Error accepting service request {ServiceRequestId}", serviceRequestId);
-            return BadRequest(new
-            {
-                success = false,
-                message = ex.Message
-            });
+            return Problem(500, "Internal server error", "An unexpected error occurred.");
         }
     }
 }

@@ -2,7 +2,8 @@ using MassTransit;
 using OsitoPolar.Shared.Events.Events;
 using OsitoPolar.ServiceRequests.Service.Domain.Repositories;
 using OsitoPolar.ServiceRequests.Service.Domain.Model.ValueObjects;
-using OsitoPolar.ServiceRequests.Service.Shared.Domain.Repositories;
+using OsitoPolar.ServiceRequests.Service.Shared.Domain.Exceptions;
+using OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Inbox;
 
 namespace OsitoPolar.ServiceRequests.Service.Application.EventHandlers;
 
@@ -13,16 +14,16 @@ namespace OsitoPolar.ServiceRequests.Service.Application.EventHandlers;
 public class WorkOrderCompletedEventConsumer : IConsumer<WorkOrderCompletedEvent>
 {
     private readonly IServiceRequestRepository _serviceRequestRepository;
-    private readonly IUnitOfWork _unitOfWork;
+    private readonly IInbox _inbox;
     private readonly ILogger<WorkOrderCompletedEventConsumer> _logger;
 
     public WorkOrderCompletedEventConsumer(
         IServiceRequestRepository serviceRequestRepository,
-        IUnitOfWork unitOfWork,
+        IInbox inbox,
         ILogger<WorkOrderCompletedEventConsumer> logger)
     {
         _serviceRequestRepository = serviceRequestRepository;
-        _unitOfWork = unitOfWork;
+        _inbox = inbox;
         _logger = logger;
     }
 
@@ -36,29 +37,37 @@ public class WorkOrderCompletedEventConsumer : IConsumer<WorkOrderCompletedEvent
 
         try
         {
-            var serviceRequest = await _serviceRequestRepository.FindByIdAsync(eventData.ServiceRequestId);
-
-            if (serviceRequest == null)
+            var processed = await _inbox.RunOnceAsync("WorkOrderCompleted", $"wo:{eventData.WorkOrderId}", async () =>
             {
-                _logger.LogWarning(
-                    "[ServiceRequests] ServiceRequest {ServiceRequestId} not found for WorkOrder {WorkOrderId}",
-                    eventData.ServiceRequestId, eventData.WorkOrderId);
-                return;
-            }
+                var serviceRequest = await _serviceRequestRepository.FindByIdAsync(eventData.ServiceRequestId);
+                if (serviceRequest == null)
+                {
+                    _logger.LogWarning(
+                        "[ServiceRequests] ServiceRequest {ServiceRequestId} not found for WorkOrder {WorkOrderId}",
+                        eventData.ServiceRequestId, eventData.WorkOrderId);
+                    return;
+                }
 
-            // Update ServiceRequest status to Resolved when WorkOrder is completed
-            if (eventData.FinalStatus.Equals("Completed", StringComparison.OrdinalIgnoreCase) ||
-                eventData.FinalStatus.Equals("CompletedWithIssues", StringComparison.OrdinalIgnoreCase) ||
-                eventData.FinalStatus.Equals("Resolved", StringComparison.OrdinalIgnoreCase))
-            {
-                serviceRequest.UpdateStatus(EServiceRequestStatus.Resolved);
-                _serviceRequestRepository.Update(serviceRequest);
-                await _unitOfWork.CompleteAsync();
+                // Resolved is the terminal state shared with Subscriptions (payment gate)
+                if (eventData.FinalStatus.Equals("Completed", StringComparison.OrdinalIgnoreCase) ||
+                    eventData.FinalStatus.Equals("CompletedWithIssues", StringComparison.OrdinalIgnoreCase) ||
+                    eventData.FinalStatus.Equals("Resolved", StringComparison.OrdinalIgnoreCase))
+                {
+                    try
+                    {
+                        serviceRequest.UpdateStatus(EServiceRequestStatus.Resolved);
+                        _serviceRequestRepository.Update(serviceRequest);
+                    }
+                    catch (InvalidStatusTransitionException ex)
+                    {
+                        // e.g. request was cancelled meanwhile: nothing to retry
+                        _logger.LogWarning("[ServiceRequests] Ignoring completion for SR {Id}: {Message}", serviceRequest.Id, ex.Message);
+                    }
+                }
+            });
 
-                _logger.LogInformation(
-                    "[ServiceRequests] ServiceRequest {ServiceRequestId} marked as Resolved due to WorkOrder {WorkOrderId} completion",
-                    eventData.ServiceRequestId, eventData.WorkOrderId);
-            }
+            if (!processed)
+                _logger.LogInformation("[ServiceRequests] Duplicate WorkOrderCompleted for WO {WorkOrderId} ignored", eventData.WorkOrderId);
         }
         catch (Exception ex)
         {

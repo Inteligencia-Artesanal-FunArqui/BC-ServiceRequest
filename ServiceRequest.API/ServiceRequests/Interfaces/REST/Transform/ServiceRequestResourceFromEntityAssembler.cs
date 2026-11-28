@@ -1,6 +1,6 @@
 using OsitoPolar.ServiceRequests.Service.Interfaces.REST.Resources;
 using OsitoPolar.ServiceRequests.Service.Domain.Model.Aggregates;
-using Microsoft.OpenApi.Extensions;
+using OsitoPolar.ServiceRequests.Service.Shared.Contracts;
 
 namespace OsitoPolar.ServiceRequests.Service.Interfaces.REST.Transform;
 
@@ -18,9 +18,9 @@ public static class ServiceRequestResourceFromEntityAssembler
             entity.CompanyId,
             entity.EquipmentId,
             entity.RequestTime,
-            entity.Status.ToString(), 
-            entity.Priority.ToString(),
-            entity.Urgency.ToString(),
+            SnakeCase.Of(entity.Status),
+            SnakeCase.Of(entity.Priority),
+            SnakeCase.Of(entity.Urgency),
             entity.IsEmergency,
             entity.ServiceType.ToString(),
             //entity.ReportedByUser != null ? UserResourceFromEntityAssembler.ToResourceFromEntity(entity.ReportedByUser) : null,
@@ -34,7 +34,8 @@ public static class ServiceRequestResourceFromEntityAssembler
             //entity.ResolutionDetails,
             //entity.TechnicianNotes,
             //entity.Cost,
-            entity.CustomerFeedbackRating
+            entity.CustomerFeedbackRating,
+            entity.AssignedTechnicianId
         );
     }
 }

@@ -1,4 +1,6 @@
 using Microsoft.EntityFrameworkCore;
+using OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Idempotency;
+using OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Inbox;
 using EntityFrameworkCore.CreatedUpdatedDate.Extensions;
 using OsitoPolar.ServiceRequests.Service.Infrastructure.Persistence.EFC.Configuration.Extensions;
 using OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Persistence.EFC.Configuration.Extensions;
@@ -23,6 +25,8 @@ public class ServiceRequestsDbContext(DbContextOptions<ServiceRequestsDbContext>
 
         // Apply Service Requests context configuration
         builder.ApplyServiceRequestConfiguration();
+        builder.ApplyInboxConfiguration();
+        builder.ApplyIdempotencyConfiguration();
 
         // Apply snake_case naming convention
         builder.UseSnakeCaseNamingConvention();

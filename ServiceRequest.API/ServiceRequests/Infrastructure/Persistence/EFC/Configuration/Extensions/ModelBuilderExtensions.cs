@@ -22,6 +22,7 @@ public static class ModelBuilderExtensions
         builder.Entity<ServiceRequest>().HasKey(sr => sr.Id);
         builder.Entity<ServiceRequest>().Property(sr => sr.Id).IsRequired().ValueGeneratedOnAdd();
         builder.Entity<ServiceRequest>().Property(sr => sr.OrderNumber).IsRequired().HasMaxLength(50);
+        builder.Entity<ServiceRequest>().Property(sr => sr.Version).IsConcurrencyToken();
         builder.Entity<ServiceRequest>().Property(sr => sr.Title).IsRequired().HasMaxLength(100);
         builder.Entity<ServiceRequest>().Property(sr => sr.Description).IsRequired().HasMaxLength(1000);
         builder.Entity<ServiceRequest>().Property(sr => sr.IssueDetails).IsRequired().HasMaxLength(2000);

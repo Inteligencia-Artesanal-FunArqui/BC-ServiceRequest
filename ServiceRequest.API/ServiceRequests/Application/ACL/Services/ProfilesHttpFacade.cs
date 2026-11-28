@@ -1,3 +1,4 @@
+using OsitoPolar.Shared.Caching;
 using System.Net.Http.Json;
 using OsitoPolar.ServiceRequests.Service.Shared.Interfaces.ACL;
 
@@ -9,16 +10,21 @@ namespace OsitoPolar.ServiceRequests.Service.ServiceRequests.Application.ACL.Ser
 /// </summary>
 public class ProfilesHttpFacade : IProfilesContextFacade
 {
+    private readonly LookupCache? _lookups;
     private readonly HttpClient _httpClient;
     private readonly ILogger<ProfilesHttpFacade> _logger;
 
-    public ProfilesHttpFacade(HttpClient httpClient, ILogger<ProfilesHttpFacade> logger)
+    public ProfilesHttpFacade(HttpClient httpClient, ILogger<ProfilesHttpFacade> logger, LookupCache? lookups = null)
     {
+        _lookups = lookups;
         _httpClient = httpClient;
         _logger = logger;
     }
 
-    public async Task<bool> IsUserAnOwner(int userId)
+    public Task<bool> IsUserAnOwner(int userId) =>
+        LookupCache.Cached(_lookups, $"ProfilesHttpFacade:IsUserAnOwner:{userId}", () => IsUserAnOwnerCore(userId));
+
+    private async Task<bool> IsUserAnOwnerCore(int userId)
     {
         try
         {
@@ -43,7 +49,10 @@ public class ProfilesHttpFacade : IProfilesContextFacade
         }
     }
 
-    public async Task<int> FetchOwnerIdByUserId(int userId)
+    public Task<int> FetchOwnerIdByUserId(int userId) =>
+        LookupCache.Cached(_lookups, $"ProfilesHttpFacade:FetchOwnerIdByUserId:{userId}", () => FetchOwnerIdByUserIdCore(userId));
+
+    private async Task<int> FetchOwnerIdByUserIdCore(int userId)
     {
         try
         {
@@ -112,13 +121,16 @@ public class ProfilesHttpFacade : IProfilesContextFacade
         }
     }
 
-    public async Task<bool> IsUserARenterProvider(int userId)
+    public Task<bool> IsUserARenterProvider(int userId) =>
+        LookupCache.Cached(_lookups, $"ProfilesHttpFacade:IsUserARenterProvider:{userId}", () => IsUserARenterProviderCore(userId));
+
+    private async Task<bool> IsUserARenterProviderCore(int userId)
     {
         try
         {
             _logger.LogInformation("Checking if user {UserId} is a renter/provider", userId);
 
-            var response = await _httpClient.GetAsync($"/api/v1/profiles/renter-providers/by-user/{userId}");
+            var response = await _httpClient.GetAsync($"/api/v1/profiles/providers/by-user/{userId}");
 
             if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
             {
@@ -137,13 +149,16 @@ public class ProfilesHttpFacade : IProfilesContextFacade
         }
     }
 
-    public async Task<int> FetchRenterProviderIdByUserId(int userId)
+    public Task<int> FetchRenterProviderIdByUserId(int userId) =>
+        LookupCache.Cached(_lookups, $"ProfilesHttpFacade:FetchRenterProviderIdByUserId:{userId}", () => FetchRenterProviderIdByUserIdCore(userId));
+
+    private async Task<int> FetchRenterProviderIdByUserIdCore(int userId)
     {
         try
         {
             _logger.LogInformation("Fetching renter/provider ID for user {UserId}", userId);
 
-            var response = await _httpClient.GetAsync($"/api/v1/profiles/renter-providers/by-user/{userId}");
+            var response = await _httpClient.GetAsync($"/api/v1/profiles/providers/by-user/{userId}");
 
             if (response.StatusCode == System.Net.HttpStatusCode.NotFound)
             {

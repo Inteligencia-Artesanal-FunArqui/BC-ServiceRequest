@@ -1,3 +1,6 @@
+using OsitoPolar.Shared.Caching;
+using OsitoPolar.Shared.Resilience;
+using OsitoPolar.Shared.Health;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.OpenApi.Models;
 using MySql.EntityFrameworkCore.Extensions;
@@ -25,11 +28,14 @@ builder.Services.AddCors(options =>
     options.AddPolicy("AllowAllPolicy",
         policy => policy.AllowAnyOrigin()
             .AllowAnyMethod()
-            .AllowAnyHeader());
+            .AllowAnyHeader()
+            .WithExposedHeaders("Retry-After"));
 });
 
 // Database Configuration
 var connectionString = builder.Configuration.GetConnectionString("DefaultConnection");
+if (string.IsNullOrWhiteSpace(connectionString))
+    throw new InvalidOperationException("ConnectionStrings__DefaultConnection is not configured (set it via environment).");
 
 builder.Services.AddDbContext<ServiceRequestsDbContext>(options =>
 {
@@ -47,9 +53,14 @@ builder.Services.AddScoped<DbContext>(provider => provider.GetRequiredService<Se
 
 // JWT Token Configuration - Must use same secret as IAM Service
 builder.Services.Configure<TokenSettings>(builder.Configuration.GetSection("TokenSettings"));
+if (string.IsNullOrWhiteSpace(builder.Configuration["TokenSettings:Secret"]))
+    throw new InvalidOperationException("TokenSettings__Secret is not configured (set it via environment).");
 builder.Services.AddScoped<ITokenService, TokenService>();
+builder.Services.AddTransient<ServiceTokenHandler>();
 
 // Dependency Injection - Repositories
+builder.Services.AddScoped<OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Inbox.IInbox, OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Inbox.EfInbox>();
+OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Idempotency.IdempotencyExtensions.AddIdempotency(builder.Services);
 builder.Services.AddScoped<IServiceRequestRepository, ServiceRequestRepository>();
 
 // Dependency Injection - Shared Services
@@ -68,7 +79,7 @@ builder.Services.AddHttpClient<IProfilesHttpFacade, OsitoPolar.ServiceRequests.S
 {
     client.BaseAddress = new Uri(profilesServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
-});
+}).AddOsitoResilience().AddHttpMessageHandler<ServiceTokenHandler>();
 
 // Register IProfilesContextFacade for controllers
 builder.Services.AddHttpClient<OsitoPolar.ServiceRequests.Service.Shared.Interfaces.ACL.IProfilesContextFacade,
@@ -76,14 +87,14 @@ builder.Services.AddHttpClient<OsitoPolar.ServiceRequests.Service.Shared.Interfa
 {
     client.BaseAddress = new Uri(profilesServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
-});
+}).AddOsitoResilience().AddHttpMessageHandler<ServiceTokenHandler>();
 
 var equipmentServiceUrl = builder.Configuration["ServiceUrls:Equipment"] ?? "http://equipment-service:8080";
 builder.Services.AddHttpClient<IEquipmentHttpFacade, OsitoPolar.ServiceRequests.Service.Infrastructure.External.Http.EquipmentHttpFacade>(client =>
 {
     client.BaseAddress = new Uri(equipmentServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
-});
+}).AddOsitoResilience().AddHttpMessageHandler<ServiceTokenHandler>();
 
 // Register IEquipmentContextFacade for controllers
 builder.Services.AddHttpClient<OsitoPolar.ServiceRequests.Service.Shared.Interfaces.ACL.IEquipmentContextFacade,
@@ -91,34 +102,37 @@ builder.Services.AddHttpClient<OsitoPolar.ServiceRequests.Service.Shared.Interfa
 {
     client.BaseAddress = new Uri(equipmentServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
-});
+}).AddOsitoResilience().AddHttpMessageHandler<ServiceTokenHandler>();
 
 var notificationsServiceUrl = builder.Configuration["ServiceUrls:Notifications"] ?? "http://notifications-service:8080";
 builder.Services.AddHttpClient<INotificationsHttpFacade, NotificationsHttpFacade>(client =>
 {
     client.BaseAddress = new Uri(notificationsServiceUrl);
     client.Timeout = TimeSpan.FromSeconds(30);
-});
+}).AddOsitoResilience().AddHttpMessageHandler<ServiceTokenHandler>();
 
 builder.Services.AddHttpClient<OsitoPolar.ServiceRequests.Service.Shared.Interfaces.ACL.IWorkOrdersContextFacade,
     OsitoPolar.ServiceRequests.Service.ServiceRequests.Application.ACL.Services.WorkOrdersHttpFacade>(client =>
 {
     client.BaseAddress = new Uri(builder.Configuration["ServiceUrls:WorkOrdersService"]!);
     client.Timeout = TimeSpan.FromSeconds(30);
-});
+}).AddOsitoResilience().AddHttpMessageHandler<ServiceTokenHandler>();
 
 builder.Services.AddHttpClient<OsitoPolar.ServiceRequests.Service.Shared.Interfaces.ACL.INotificationsContextFacade,
     OsitoPolar.ServiceRequests.Service.ServiceRequests.Application.ACL.Services.NotificationsHttpFacade>(client =>
 {
     client.BaseAddress = new Uri(builder.Configuration["ServiceUrls:NotificationsService"]!);
     client.Timeout = TimeSpan.FromSeconds(30);
-});
+}).AddOsitoResilience().AddHttpMessageHandler<ServiceTokenHandler>();
 
 // ===========================
 // MassTransit + RabbitMQ Configuration
 // ===========================
 builder.Services.AddMassTransit(x =>
 {
+    // One queue per service+consumer ("servicerequests-<Message>"): the default name is the consumer class name, so two services with a same-named consumer would compete for one queue and split the messages.
+    x.SetEndpointNameFormatter(new DefaultEndpointNameFormatter("servicerequests-", includeNamespace: false));
+
     // Register Event Consumers
     x.AddConsumer<OsitoPolar.ServiceRequests.Service.Application.EventHandlers.WorkOrderCompletedEventConsumer>();
 
@@ -128,7 +142,7 @@ builder.Services.AddMassTransit(x =>
         var rabbitMqHost = builder.Configuration["RabbitMQ:Host"] ?? "localhost";
         var rabbitMqPort = builder.Configuration["RabbitMQ:Port"] ?? "5672";
         var rabbitMqUser = builder.Configuration["RabbitMQ:Username"] ?? "guest";
-        var rabbitMqPass = builder.Configuration["RabbitMQ:Password"] ?? "guest";
+        var rabbitMqPass = builder.Configuration["RabbitMQ:Password"] is { Length: > 0 } rmqPass ? rmqPass : "guest";
 
         cfg.Host($"rabbitmq://{rabbitMqHost}:{rabbitMqPort}", h =>
         {
@@ -150,7 +164,9 @@ Console.WriteLine("✅ MassTransit + RabbitMQ configured for ServiceRequests Ser
 builder.Services.AddControllers(options =>
 {
     options.Conventions.Add(new KebabCaseRouteNamingConvention());
-});
+})
+    .AddJsonOptions(o => OsitoPolar.ServiceRequests.Service.Shared.Contracts.ApiJson.Configure(o.JsonSerializerOptions));
+OsitoPolar.ServiceRequests.Service.Shared.Contracts.ApiContractExtensions.AddApiContract(builder.Services);
 
 // Swagger/OpenAPI
 builder.Services.AddEndpointsApiExplorer();
@@ -165,6 +181,10 @@ builder.Services.AddSwaggerGen(options =>
     options.EnableAnnotations();
 });
 
+builder.Services.AddOsitoHealth().AddDbContextReadyCheck<ServiceRequestsDbContext>();
+
+builder.Services.AddLookupCache();
+
 var app = builder.Build();
 
 // Verify database connection on startup
@@ -174,7 +194,14 @@ using (var scope = app.Services.CreateScope())
     var context = services.GetRequiredService<ServiceRequestsDbContext>();
     try
     {
-        context.Database.EnsureCreated();
+        if (builder.Configuration.GetValue<bool>("Database:UseMigrations")) context.Database.Migrate(); // baseline first, see SCHEMA-CHANGES.md
+        else
+        {
+            context.Database.EnsureCreated();
+            // Databases created by an older model never get new tables/columns from EnsureCreated: add them (additive, idempotent, never throws).
+            if (builder.Configuration.GetValue("Database:AutoUpgrade", true))
+                OsitoPolar.Shared.Schema.SchemaUpgrader.UpgradeAsync(context, scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("SchemaUpgrader")).GetAwaiter().GetResult();
+        }
         Console.WriteLine("✅ Database connection successful and schema ensured");
     }
     catch (Exception ex)
@@ -190,14 +217,20 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
+OsitoPolar.ServiceRequests.Service.Shared.Contracts.ApiContractExtensions.UseApiExceptionHandler(app);
 app.UseCors("AllowAllPolicy");
 
 // JWT Authorization Middleware - validates tokens and sets HttpContext.Items["User"]
 app.UseRequestAuthorization();
 
+// Optional Idempotency-Key on POST (after auth so the caller is known)
+OsitoPolar.ServiceRequests.Service.Shared.Infrastructure.Idempotency.IdempotencyExtensions.UseIdempotency(app,
+    ctx => (ctx.Items["User"] as OsitoPolar.ServiceRequests.Service.Shared.Domain.Model.User)?.Id ?? 0);
+
 app.UseAuthorization();
 
 app.MapControllers();
+app.MapOsitoHealth();
 
 Console.WriteLine("🚀 ServiceRequests Service running on port 5005");
 

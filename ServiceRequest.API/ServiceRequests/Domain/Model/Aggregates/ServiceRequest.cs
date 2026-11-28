@@ -1,4 +1,5 @@
 using OsitoPolar.ServiceRequests.Service.Domain.Model.ValueObjects;
+using OsitoPolar.ServiceRequests.Service.Shared.Domain.Exceptions;
 
 namespace OsitoPolar.ServiceRequests.Service.Domain.Model.Aggregates;
 
@@ -34,6 +35,32 @@ public partial class ServiceRequest
     public decimal? Cost { get; private set; }
     public int? CustomerFeedbackRating { get; private set; }
     public DateTimeOffset? FeedbackSubmissionDate { get; private set; }
+
+    /// <summary>Optimistic concurrency token, bumped on every state change.</summary>
+    public int Version { get; private set; }
+
+    private static readonly IReadOnlyDictionary<EServiceRequestStatus, EServiceRequestStatus[]> Transitions =
+        new Dictionary<EServiceRequestStatus, EServiceRequestStatus[]>
+        {
+            [EServiceRequestStatus.Pending] = new[] { EServiceRequestStatus.Accepted, EServiceRequestStatus.Rejected, EServiceRequestStatus.Cancelled },
+            [EServiceRequestStatus.Accepted] = new[] { EServiceRequestStatus.InProgress, EServiceRequestStatus.Resolved, EServiceRequestStatus.Cancelled },
+            [EServiceRequestStatus.InProgress] = new[] { EServiceRequestStatus.Resolved, EServiceRequestStatus.Cancelled },
+            [EServiceRequestStatus.Resolved] = Array.Empty<EServiceRequestStatus>(),
+            [EServiceRequestStatus.Cancelled] = Array.Empty<EServiceRequestStatus>(),
+            [EServiceRequestStatus.Rejected] = Array.Empty<EServiceRequestStatus>(),
+        };
+
+    public static bool CanTransition(EServiceRequestStatus from, EServiceRequestStatus to) =>
+        from == to || (Transitions.TryGetValue(from, out var next) && next.Contains(to));
+
+    private void Move(EServiceRequestStatus to)
+    {
+        if (to == Status) return;
+        if (!CanTransition(Status, to))
+            throw new InvalidStatusTransitionException("ServiceRequest", Status.ToString(), to.ToString());
+        Status = to;
+        Version++;
+    }
     
     protected ServiceRequest()
     {
@@ -87,42 +114,42 @@ public partial class ServiceRequest
     {
         if (technicianId <= 0)
             throw new ArgumentException("Technician ID must be positive.", nameof(technicianId));
-        if (Status != EServiceRequestStatus.Pending)
-            throw new InvalidOperationException("Only pending service requests can be assigned a technician.");
+        if (Status != EServiceRequestStatus.Pending && Status != EServiceRequestStatus.Accepted)
+            throw new InvalidOperationException("Only pending or accepted service requests can be assigned a technician.");
+        if (AssignedTechnicianId == technicianId && Status == EServiceRequestStatus.Accepted) return; // idempotent
 
         AssignedTechnicianId = technicianId;
-        Status = EServiceRequestStatus.Accepted; 
+        Move(EServiceRequestStatus.Accepted);
+        Version++;
     }
 
     public void UpdateStatus(EServiceRequestStatus newStatus)
     {
-        Status = newStatus;
+        if (newStatus == Status) return; // repeating the same status is a no-op
+        Move(newStatus);
         if (newStatus == EServiceRequestStatus.Resolved)
-        {
             ActualCompletionDate = DateTimeOffset.UtcNow;
-        }
     }
-    
+
     public void Reject()
     {
-        if (Status == EServiceRequestStatus.Accepted || Status == EServiceRequestStatus.InProgress || Status == EServiceRequestStatus.Resolved || Status == EServiceRequestStatus.Cancelled || Status == EServiceRequestStatus.Rejected)
-            throw new InvalidOperationException("Service request cannot be rejected from its current status.");
-        Status = EServiceRequestStatus.Rejected;
+        if (Status == EServiceRequestStatus.Rejected) return;
+        Move(EServiceRequestStatus.Rejected);
     }
-    
+
     public void Cancel()
     {
-        if (Status == EServiceRequestStatus.Resolved || Status == EServiceRequestStatus.Cancelled || Status == EServiceRequestStatus.Rejected)
-            throw new InvalidOperationException("Service request cannot be cancelled from its current status.");
-        Status = EServiceRequestStatus.Cancelled;
+        if (Status == EServiceRequestStatus.Cancelled) return;
+        Move(EServiceRequestStatus.Cancelled);
     }
 
     public void AddResolutionDetails(string resolution, string technicianNotes, decimal? cost)
     {
+        Move(EServiceRequestStatus.Resolved);
         ResolutionDetails = resolution;
         TechnicianNotes = technicianNotes;
         Cost = cost;
-        Status = EServiceRequestStatus.Resolved;
+        ActualCompletionDate ??= DateTimeOffset.UtcNow;
     }
     
     public void AddCustomerFeedback(int rating)
@@ -140,10 +167,14 @@ public partial class ServiceRequest
     /// Provider accepts the service request from the marketplace (Uber-style)
     /// Only pending requests can be accepted, and only if not already assigned
     /// </summary>
-    public void AcceptByProvider(int providerId)
+    /// <returns>true when this call changed the request; false for an idempotent repeat by the same provider.</returns>
+    public bool AcceptByProvider(int providerId)
     {
         if (providerId <= 0)
             throw new ArgumentException("Provider ID must be positive.", nameof(providerId));
+
+        if (Status == EServiceRequestStatus.Accepted && CompanyId == providerId)
+            return false; // same provider repeating the accept
 
         if (Status != EServiceRequestStatus.Pending)
             throw new InvalidOperationException("Only pending service requests can be accepted.");
@@ -152,6 +183,7 @@ public partial class ServiceRequest
             throw new InvalidOperationException("This service request is already assigned to another provider.");
 
         CompanyId = providerId;
-        Status = EServiceRequestStatus.Accepted;
+        Move(EServiceRequestStatus.Accepted);
+        return true;
     }
 }
